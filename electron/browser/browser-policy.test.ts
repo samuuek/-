@@ -5,10 +5,12 @@ import {
   type BrowserPolicyTimer,
 } from "./browser-policy";
 
-function fakeTimer(): BrowserPolicyTimer & { pendingCount(): number } {
+function fakeTimer(): BrowserPolicyTimer & { pendingCount(): number; scheduledDelays: number[] } {
   const pending = new Set<ReturnType<typeof setTimeout>>();
+  const scheduledDelays: number[] = [];
   return {
     setTimeout(callback, delayMs) {
+      scheduledDelays.push(delayMs);
       const handle = setTimeout(() => {
         pending.delete(handle);
         callback();
@@ -21,6 +23,7 @@ function fakeTimer(): BrowserPolicyTimer & { pendingCount(): number } {
       clearTimeout(handle as ReturnType<typeof setTimeout>);
     },
     pendingCount: () => pending.size,
+    scheduledDelays,
   };
 }
 
@@ -73,11 +76,15 @@ describe("BrowserPolicy", () => {
   it("retries only network navigation failures with 2, 4, and 8 second backoff", async () => {
     vi.useFakeTimers();
     const timer = fakeTimer();
-    const policy = new BrowserPolicy({ timer });
+    const networkError = new Error("network unavailable");
+    const policy = new BrowserPolicy({
+      timer,
+      isRetryableNavigationError: (error) => error === networkError,
+    });
     const navigate = vi.fn()
-      .mockRejectedValueOnce(new Error("network unavailable"))
-      .mockRejectedValueOnce(new Error("network unavailable"))
-      .mockRejectedValueOnce(new Error("network unavailable"))
+      .mockRejectedValueOnce(networkError)
+      .mockRejectedValueOnce(networkError)
+      .mockRejectedValueOnce(networkError)
       .mockResolvedValueOnce("loaded");
 
     const result = policy.navigateWithRetry(navigate, new AbortController().signal);
@@ -89,6 +96,30 @@ describe("BrowserPolicy", () => {
     expect(navigate).toHaveBeenCalledTimes(4);
     expect(timer.pendingCount()).toBe(0);
   });
+
+  it.each(["selector missing", "card parsing failed"])(
+    "does not retry an ordinary %s error or schedule a backoff",
+    async (message) => {
+      vi.useFakeTimers();
+      const timer = fakeTimer();
+      const policy = new BrowserPolicy({ timer });
+      const issue = new Error(message);
+      const navigate = vi.fn(async () => {
+        throw issue;
+      });
+
+      const result = policy.navigateWithRetry(navigate, new AbortController().signal);
+      const rejection = result.then(
+        () => new Error("navigation unexpectedly succeeded"),
+        (error: unknown) => error,
+      );
+      await vi.runAllTimersAsync();
+
+      await expect(rejection).resolves.toBe(issue);
+      expect(navigate).toHaveBeenCalledOnce();
+      expect(timer.scheduledDelays).toEqual([]);
+    },
+  );
 
   it.each(["login-expired", "verification-required", "unsupported-page"] as const)(
     "does not retry a %s pause",

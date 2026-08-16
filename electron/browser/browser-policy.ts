@@ -17,9 +17,12 @@ export interface BrowserPolicyTimer {
   clearTimeout(handle: unknown): void;
 }
 
+export type NavigationErrorClassifier = (error: unknown) => boolean;
+
 export interface BrowserPolicyOptions {
   random?: () => number;
   timer?: BrowserPolicyTimer;
+  isRetryableNavigationError?: NavigationErrorClassifier;
 }
 
 const systemTimer: BrowserPolicyTimer = {
@@ -44,10 +47,12 @@ function isAbortError(error: unknown): boolean {
 export class BrowserPolicy {
   private readonly random: () => number;
   private readonly timer: BrowserPolicyTimer;
+  private readonly isRetryableNavigationError: NavigationErrorClassifier;
 
   constructor(options: BrowserPolicyOptions = {}) {
     this.random = options.random ?? Math.random;
     this.timer = options.timer ?? systemTimer;
+    this.isRetryableNavigationError = options.isRetryableNavigationError ?? (() => false);
   }
 
   async waitBeforeNext(signal: AbortSignal): Promise<number> {
@@ -77,7 +82,12 @@ export class BrowserPolicy {
       try {
         return await this.awaitWithAbort(Promise.resolve().then(() => navigate(signal)), signal);
       } catch (error) {
-        if (error instanceof ConnectorPauseError || isAbortError(error) || signal.aborted) {
+        if (
+          error instanceof ConnectorPauseError
+          || isAbortError(error)
+          || signal.aborted
+          || !this.isRetryableNavigationError(error)
+        ) {
           throw error;
         }
         const retryDelayMs = NAVIGATION_RETRY_DELAYS_MS[attempt];
