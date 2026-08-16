@@ -99,6 +99,8 @@ describe("parseChineseCount", () => {
     ["约一万", null],
     ["1.2345万", null],
     ["1,23", null],
+    ["1万+", null],
+    ["1000+", null],
   ] as const)("conservatively converts %s", (input, expected) => {
     expect(parseChineseCount(input)).toBe(expected);
   });

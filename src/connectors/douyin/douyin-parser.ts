@@ -70,7 +70,7 @@ function metricText(value: string | null, label: RegExp): string | null {
 export function parseChineseCount(value: string | null | undefined): number | null {
   const normalized = normalizedText(value)?.toLowerCase();
   if (normalized == null) return null;
-  const match = /^(\d{1,3}(?:,\d{3})*|\d+)(?:\.(\d{1,3}))?\s*(万|w|k)?\+?$/.exec(normalized);
+  const match = /^(\d{1,3}(?:,\d{3})*|\d+)(?:\.(\d{1,3}))?\s*(万|w|k)?$/.exec(normalized);
   if (match === null || (match[2] !== undefined && match[3] === undefined)) return null;
   const whole = match[1];
   if (whole === undefined) return null;

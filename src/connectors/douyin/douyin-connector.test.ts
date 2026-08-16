@@ -5,7 +5,11 @@ import type { Page } from "playwright";
 import { BrowserPolicy, ConnectorPauseError } from "../../../electron/browser/browser-policy";
 import type { AccountStatus, PersistentBrowserContext } from "../../../electron/browser/session-manager";
 import type { SearchRequest } from "../platform-connector";
-import { DouyinConnector, DouyinSelectorDriftError } from "./douyin-connector";
+import {
+  DouyinConnector,
+  DouyinSelectorDriftError,
+  douyinVideoStableKey,
+} from "./douyin-connector";
 
 const request: SearchRequest = {
   query: "咖啡 茶",
@@ -20,40 +24,69 @@ const request: SearchRequest = {
   },
 };
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(turns = 10): Promise<void> {
+  for (let turn = 0; turn < turns; turn += 1) await Promise.resolve();
+}
+
 function fixtureCards(): Element[] {
   const fixturePath = path.resolve("tests/fixtures/douyin/search-results.html");
   const document = new DOMParser().parseFromString(readFileSync(fixturePath, "utf8"), "text/html");
   return [...document.querySelectorAll('[data-e2e="search-result-card"]')];
 }
 
+function cardWithVideoId(card: Element, platformVideoId: string): Element {
+  const clone = card.cloneNode(true) as Element;
+  clone.querySelector('[data-field="video-link"]')?.setAttribute("href", `/video/${platformVideoId}`);
+  return clone;
+}
+
 interface FakePageOptions {
-  url?: string;
-  title?: string;
-  text?: string;
+  url?: string | (() => string);
+  title?: string | (() => string | Promise<string>);
+  text?: string | (() => string | Promise<string>);
+  textAfterScroll?: string;
   cards?: Element[];
   initialCardCount?: number;
 }
 
 function fakePage(options: FakePageOptions = {}) {
   const cards = options.cards ?? fixtureCards();
-  let availableCards = options.initialCardCount ?? cards.length;
+  let availableCards: number | null = options.initialCardCount ?? null;
+  let scrollCount = 0;
   const close = vi.fn(async () => undefined);
   const goto = vi.fn(async () => undefined);
   const scroll = vi.fn(async () => {
-    availableCards = cards.length;
+    scrollCount += 1;
+    availableCards = null;
   });
+  const resolve = <T>(value: T | (() => T), fallback: T): T =>
+    typeof value === "function" ? (value as () => T)() : (value ?? fallback);
   return {
     goto,
-    url: () => options.url ?? "https://www.douyin.com/search/coffee",
-    title: vi.fn(async () => options.title ?? "咖啡 搜索结果"),
+    url: () => resolve(options.url, "https://www.douyin.com/search/coffee"),
+    title: vi.fn(async () => resolve(options.title, "咖啡 搜索结果")),
     locator: vi.fn((selector: string) => {
       if (selector === "body") {
-        return { innerText: vi.fn(async () => options.text ?? "咖啡 搜索 视频 作者 点赞 评论") };
+        return {
+          innerText: vi.fn(async () => scrollCount > 0 && options.textAfterScroll !== undefined
+            ? options.textAfterScroll
+            : resolve(options.text, "咖啡 搜索 视频 作者 点赞 评论")),
+        };
       }
       return {
-        count: vi.fn(async () => availableCards),
+        count: vi.fn(async () => availableCards ?? cards.length),
         nth: (index: number) => ({
-          isVisible: vi.fn(async () => true),
+          isVisible: vi.fn(async () => cards[index]?.getAttribute("data-hidden") !== "true"),
           evaluate: vi.fn(async (reader: (element: Element) => unknown) => reader(cards[index]!)),
         }),
       };
@@ -61,10 +94,15 @@ function fakePage(options: FakePageOptions = {}) {
     evaluate: scroll,
     close,
     _scroll: scroll,
+    _scrollCount: () => scrollCount,
   };
 }
 
-function harness(page = fakePage(), policy = new BrowserPolicy({ random: () => 0 })) {
+function harness(
+  page = fakePage(),
+  policy = new BrowserPolicy({ random: () => 0 }),
+  connectorOptions: Record<string, unknown> = {},
+) {
   const contextClose = vi.fn(async () => undefined);
   const context = {
     close: contextClose,
@@ -80,6 +118,7 @@ function harness(page = fakePage(), policy = new BrowserPolicy({ random: () => 0
     sessionManager,
     browserPolicy: policy,
     now: () => new Date("2026-08-16T10:00:00.000Z"),
+    ...connectorOptions,
   });
   return { connector, context, contextClose, page, sessionManager };
 }
@@ -91,6 +130,21 @@ async function collect(connector: DouyinConnector, searchRequest = request, sign
 }
 
 describe("DouyinConnector", () => {
+  it("prefers platform video ID and falls back to canonical URL for duplicate identity", () => {
+    const record = {
+      platform: "douyin" as const,
+      platformVideoId: "7345678901234567890",
+      canonicalUrl: "https://www.douyin.com/video/7345678901234567890",
+    };
+
+    expect(douyinVideoStableKey(record)).toBe("id:7345678901234567890");
+    expect(douyinVideoStableKey({ ...record, canonicalUrl: "https://www.douyin.com/video/other" }))
+      .toBe("id:7345678901234567890");
+    expect(douyinVideoStableKey({ ...record, platformVideoId: null })).toBe(
+      "url:https://www.douyin.com/video/7345678901234567890",
+    );
+  });
+
   it.each([
     ["authenticated", "authenticated"],
     ["expired", "expired"],
@@ -135,6 +189,18 @@ describe("DouyinConnector", () => {
     expect(page.close).toHaveBeenCalledOnce();
   });
 
+  it("preserves a typed page-state pause when temporary page cleanup also fails", async () => {
+    const page = fakePage({ title: "安全验证", text: "请完成验证" });
+    page.close.mockRejectedValueOnce(new Error("temporary page close failed"));
+    const { connector } = harness(page);
+
+    await expect(collect(connector)).rejects.toMatchObject({
+      name: "ConnectorPauseError",
+      reason: "verification-required",
+    });
+    expect(page.close).toHaveBeenCalledOnce();
+  });
+
   it("treats a supported empty-result page as normal completion", async () => {
     const page = fakePage({ text: "暂无搜索结果" });
     const { connector } = harness(page);
@@ -158,7 +224,10 @@ describe("DouyinConnector", () => {
 
   it("pauses with a sanitized selector diagnostic when content structure drifts", async () => {
     const page = fakePage({ cards: [] });
-    const { connector } = harness(page);
+    const { connector } = harness(page, new BrowserPolicy({ random: () => 0 }), {
+      initialPollAttempts: 2,
+      pollForProgress: async () => undefined,
+    });
 
     const error = await collect(connector).then(
       () => null,
@@ -208,6 +277,186 @@ describe("DouyinConnector", () => {
     }
   });
 
+  it("waits a bounded poll for asynchronously rendered initial cards", async () => {
+    const cards: Element[] = [];
+    const [first] = fixtureCards();
+    let polls = 0;
+    const page = fakePage({ cards });
+    const { connector } = harness(page, new BrowserPolicy({ random: () => 0 }), {
+      initialPollAttempts: 2,
+      pollForProgress: async () => {
+        polls += 1;
+        if (polls === 1) cards.push(first!);
+      },
+    });
+
+    await expect(collect(connector, {
+      ...request,
+      filters: { ...request.filters, perPlatformLimit: 1 },
+    })).resolves.toMatchObject([{ platformVideoId: "7345678901234567890" }]);
+    expect(polls).toBe(1);
+  });
+
+  it("hard-caps configured initial progress polls when no cards ever appear", async () => {
+    let polls = 0;
+    const page = fakePage({ cards: [] });
+    const { connector } = harness(page, new BrowserPolicy({ random: () => 0 }), {
+      initialPollAttempts: 999,
+      pollForProgress: async () => {
+        polls += 1;
+      },
+    });
+
+    await expect(collect(connector)).rejects.toMatchObject({
+      name: "ConnectorPauseError",
+      diagnostic: "douyin-search-card-selector-missing",
+    });
+    expect(polls).toBe(20);
+  });
+
+  it("pauses with a bounded diagnostic when only hidden placeholder cards remain", async () => {
+    const [first] = fixtureCards();
+    const hiddenPlaceholder = first!.cloneNode(true) as Element;
+    hiddenPlaceholder.setAttribute("data-hidden", "true");
+    let polls = 0;
+    const page = fakePage({ cards: [hiddenPlaceholder] });
+    const { connector } = harness(page, new BrowserPolicy({ random: () => 0 }), {
+      initialPollAttempts: 2,
+      pollForProgress: async () => {
+        polls += 1;
+      },
+    });
+
+    await expect(collect(connector)).rejects.toMatchObject({
+      name: "ConnectorPauseError",
+      diagnostic: "douyin-search-no-valid-card",
+    });
+    expect(polls).toBe(2);
+  });
+
+  it("polls after scrolling until an asynchronously appended unique card appears", async () => {
+    const [first, second] = fixtureCards();
+    const cards = [first!];
+    let polls = 0;
+    const page = fakePage({ cards });
+    const policy = new BrowserPolicy({ random: () => 0 });
+    vi.spyOn(policy, "waitBeforeNext").mockResolvedValue(1_800);
+    const { connector } = harness(page, policy, {
+      postAdvancePollAttempts: 2,
+      pollForProgress: async () => {
+        polls += 1;
+        if (polls === 1) cards.push(second!);
+      },
+    });
+
+    const records = await collect(connector);
+
+    expect(records.map((record) => record.platformVideoId)).toEqual([
+      "7345678901234567890",
+      "7345678901234567891",
+    ]);
+    expect(polls).toBe(1);
+  });
+
+  it("deduplicates repeated DOM cards without consuming the result limit", async () => {
+    const [first, second] = fixtureCards();
+    const page = fakePage({ cards: [first!, first!.cloneNode(true) as Element, second!] });
+    const { connector } = harness(page);
+
+    const records = await collect(connector);
+
+    expect(records.map((record) => record.platformVideoId)).toEqual([
+      "7345678901234567890",
+      "7345678901234567891",
+    ]);
+  });
+
+  it("deduplicates pinned and reordered cards before yielding a newly appended video", async () => {
+    const [first, second] = fixtureCards();
+    const cards = [first!];
+    const page = fakePage({ cards });
+    const policy = new BrowserPolicy({ random: () => 0 });
+    vi.spyOn(policy, "waitBeforeNext").mockResolvedValue(1_800);
+    const { connector } = harness(page, policy, {
+      postAdvancePollAttempts: 2,
+      pollForProgress: async () => {
+        cards.splice(0, cards.length, first!.cloneNode(true) as Element, first!, second!);
+      },
+    });
+
+    const records = await collect(connector);
+
+    expect(records.map((record) => record.platformVideoId)).toEqual([
+      "7345678901234567890",
+      "7345678901234567891",
+    ]);
+  });
+
+  it("stops after the request-related no-unique-progress bound even when duplicate DOM nodes keep growing", async () => {
+    const [first] = fixtureCards();
+    const cards = [first!];
+    const page = fakePage({ cards });
+    const policy = new BrowserPolicy({ random: () => 0 });
+    vi.spyOn(policy, "waitBeforeNext").mockResolvedValue(1_800);
+    const { connector } = harness(page, policy, {
+      postAdvancePollAttempts: 2,
+      pollForProgress: async () => {
+        cards.push(first!.cloneNode(true) as Element);
+      },
+    });
+
+    const records = await collect(connector, {
+      ...request,
+      filters: { ...request.filters, perPlatformLimit: 3 },
+    });
+
+    expect(records.map((record) => record.platformVideoId)).toEqual(["7345678901234567890"]);
+    expect(page._scrollCount()).toBe(2);
+  });
+
+  it("applies a hard scroll-advance cap even while unique videos continue appearing", async () => {
+    const [first] = fixtureCards();
+    const cards = [first!];
+    let nextId = 7345678901234568000n;
+    const page = fakePage({ cards });
+    const policy = new BrowserPolicy({ random: () => 0 });
+    vi.spyOn(policy, "waitBeforeNext").mockResolvedValue(1_800);
+    const { connector } = harness(page, policy, {
+      postAdvancePollAttempts: 2,
+      pollForProgress: async () => {
+        cards.push(cardWithVideoId(first!, String(nextId)));
+        nextId += 1n;
+      },
+    });
+
+    const records = await collect(connector, {
+      ...request,
+      filters: { ...request.filters, perPlatformLimit: 50 },
+    });
+
+    expect(records).toHaveLength(21);
+    expect(page._scrollCount()).toBe(20);
+  });
+
+  it("rechecks page state after scrolling before yielding cards left in the DOM", async () => {
+    const page = fakePage({ textAfterScroll: "安全验证 请完成验证" });
+    const policy = new BrowserPolicy({ random: () => 0 });
+    vi.spyOn(policy, "waitBeforeNext").mockResolvedValue(1_800);
+    const { connector } = harness(page, policy, {
+      postAdvancePollAttempts: 1,
+      pollForProgress: async () => undefined,
+    });
+
+    await expect(collect(connector, {
+      ...request,
+      filters: { ...request.filters, perPlatformLimit: 4 },
+    })).rejects.toMatchObject({
+      name: "ConnectorPauseError",
+      reason: "verification-required",
+    });
+    expect(page._scrollCount()).toBe(1);
+  });
+
   it("closes only the temporary page when the consumer returns early", async () => {
     const { connector, contextClose, page } = harness();
     const iterator = connector.search({ ...request, filters: { ...request.filters, perPlatformLimit: 3 } }, new AbortController().signal)
@@ -232,6 +481,33 @@ describe("DouyinConnector", () => {
     await expect(iterator.next()).rejects.toMatchObject({ name: "AbortError" });
     expect(page.close).toHaveBeenCalledOnce();
     expect(contextClose).not.toHaveBeenCalled();
+  });
+
+  it("rejects immediately when aborted during a deferred DOM read and handles the late rejection", async () => {
+    const title = deferred<string>();
+    const controller = new AbortController();
+    const removeEventListener = vi.spyOn(controller.signal, "removeEventListener");
+    const page = fakePage({ title: () => title.promise });
+    const { connector, contextClose } = harness(page);
+    let observedFailure: unknown;
+    const completion = collect(connector, request, controller.signal).then(
+      () => undefined,
+      (error: unknown) => {
+        observedFailure = error;
+      },
+    );
+    await flushMicrotasks();
+
+    controller.abort();
+    await flushMicrotasks();
+    const failureAtAbort = observedFailure;
+    title.reject(new Error("late DOM failure"));
+    await completion;
+
+    expect(failureAtAbort).toMatchObject({ name: "AbortError" });
+    expect(page.close).toHaveBeenCalledOnce();
+    expect(contextClose).not.toHaveBeenCalled();
+    expect(removeEventListener).toHaveBeenCalledWith("abort", expect.any(Function));
   });
 
   it("reports expired login when no authenticated context is available", async () => {
