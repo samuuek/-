@@ -1,0 +1,132 @@
+export const MINIMUM_INTER_PAGE_DELAY_MS = 1_800;
+export const MAXIMUM_INTER_PAGE_DELAY_MS = 3_500;
+export const NAVIGATION_RETRY_DELAYS_MS = [2_000, 4_000, 8_000] as const;
+
+export type ConnectorPauseReason = "login-expired" | "verification-required" | "unsupported-page";
+
+export class ConnectorPauseError extends Error {
+  readonly name = "ConnectorPauseError";
+
+  constructor(readonly reason: ConnectorPauseReason) {
+    super(reason);
+  }
+}
+
+export interface BrowserPolicyTimer {
+  setTimeout(callback: () => void, delayMs: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+export interface BrowserPolicyOptions {
+  random?: () => number;
+  timer?: BrowserPolicyTimer;
+}
+
+const systemTimer: BrowserPolicyTimer = {
+  setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+function abortError(): Error {
+  const error = new Error("Browser collection aborted");
+  error.name = "AbortError";
+  return error;
+}
+
+function throwIfAborted(signal: AbortSignal): void {
+  if (signal.aborted) throw abortError();
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+export class BrowserPolicy {
+  private readonly random: () => number;
+  private readonly timer: BrowserPolicyTimer;
+
+  constructor(options: BrowserPolicyOptions = {}) {
+    this.random = options.random ?? Math.random;
+    this.timer = options.timer ?? systemTimer;
+  }
+
+  async waitBeforeNext(signal: AbortSignal): Promise<number> {
+    const delayMs = this.interPageDelay();
+    await this.wait(delayMs, signal);
+    return delayMs;
+  }
+
+  assertWithinLimit(scanned: number, limit: number): void {
+    if (!Number.isSafeInteger(scanned) || scanned < 0) {
+      throw new RangeError("Scanned result count must be a non-negative safe integer");
+    }
+    if (!Number.isSafeInteger(limit) || limit < 0) {
+      throw new RangeError("Requested result limit must be a non-negative safe integer");
+    }
+    if (scanned >= limit) {
+      throw new RangeError("Requested result limit reached");
+    }
+  }
+
+  async navigateWithRetry<T>(
+    navigate: (signal: AbortSignal) => Promise<T>,
+    signal: AbortSignal,
+  ): Promise<T> {
+    for (let attempt = 0; ; attempt += 1) {
+      throwIfAborted(signal);
+      try {
+        return await this.awaitWithAbort(Promise.resolve().then(() => navigate(signal)), signal);
+      } catch (error) {
+        if (error instanceof ConnectorPauseError || isAbortError(error) || signal.aborted) {
+          throw error;
+        }
+        const retryDelayMs = NAVIGATION_RETRY_DELAYS_MS[attempt];
+        if (retryDelayMs === undefined) throw error;
+        await this.wait(retryDelayMs, signal);
+      }
+    }
+  }
+
+  private interPageDelay(): number {
+    const boundedRandom = Math.min(0.9999999999999999, Math.max(0, this.random()));
+    return MINIMUM_INTER_PAGE_DELAY_MS
+      + Math.floor(boundedRandom * (MAXIMUM_INTER_PAGE_DELAY_MS - MINIMUM_INTER_PAGE_DELAY_MS + 1));
+  }
+
+  private wait(delayMs: number, signal: AbortSignal): Promise<void> {
+    throwIfAborted(signal);
+    return new Promise<void>((resolve, reject) => {
+      let completed = false;
+      let handle: unknown;
+      const onAbort = () => complete(() => reject(abortError()));
+      const complete = (settle: () => void) => {
+        if (completed) return;
+        completed = true;
+        this.timer.clearTimeout(handle);
+        signal.removeEventListener("abort", onAbort);
+        settle();
+      };
+      handle = this.timer.setTimeout(() => complete(resolve), delayMs);
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  private awaitWithAbort<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
+    throwIfAborted(signal);
+    return new Promise<T>((resolve, reject) => {
+      let completed = false;
+      const onAbort = () => complete(() => reject(abortError()));
+      const complete = (settle: () => void) => {
+        if (completed) return;
+        completed = true;
+        signal.removeEventListener("abort", onAbort);
+        settle();
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      void operation.then(
+        (result) => complete(() => resolve(result)),
+        (error: unknown) => complete(() => reject(error)),
+      );
+    });
+  }
+}
