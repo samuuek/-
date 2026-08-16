@@ -4,7 +4,11 @@ import {
   ConnectorPauseError,
 } from "../../../electron/browser/browser-policy";
 import type { SessionManager } from "../../../electron/browser/session-manager";
-import { detectPageState, type PageState } from "../shared/page-state";
+import {
+  detectPageState,
+  hasExplicitUnsupportedPageSignal,
+  type PageState,
+} from "../shared/page-state";
 import type { PlatformConnector, SearchRequest } from "../platform-connector";
 import type { VideoRecord } from "../../domain/video";
 import {
@@ -153,10 +157,6 @@ interface PageAssessment {
   transientUnsupported: boolean;
 }
 
-function hasExplicitUnsupportedMarker(title: string, text: string): boolean {
-  return /暂不支持|页面(?:不存在|已升级)|unsupported page|page not supported/i.test(`${title}\n${text}`);
-}
-
 async function readPageAssessment(page: Page, signal: AbortSignal): Promise<PageAssessment> {
   throwIfAborted(signal);
   if (!isOfficialDouyinHttps(page.url())) return { state: "unsupported", transientUnsupported: false };
@@ -168,7 +168,7 @@ async function readPageAssessment(page: Page, signal: AbortSignal): Promise<Page
   const state = detectPageState({ url: page.url(), title, text });
   return {
     state,
-    transientUnsupported: state === "unsupported" && !hasExplicitUnsupportedMarker(title, text),
+    transientUnsupported: state === "unsupported" && !hasExplicitUnsupportedPageSignal({ title, text }),
   };
 }
 

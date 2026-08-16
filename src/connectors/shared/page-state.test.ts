@@ -22,6 +22,51 @@ describe("detectPageState", () => {
       "verification",
     ],
     [
+      "an uppercase verification phrase split by repeated spaces",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "VERIFY   YOU ARE HUMAN",
+        text: "",
+      },
+      "verification",
+    ],
+    [
+      "a login phrase split by tab newline and repeated spaces",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "",
+        text: "SIGN\tIN\nTO   CONTINUE",
+      },
+      "logged-out",
+    ],
+    [
+      "an empty-result phrase split across DOM-style whitespace",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "搜索结果",
+        text: "NO\n   RESULTS\tFOUND",
+      },
+      "empty",
+    ],
+    [
+      "an uppercase unsupported phrase split by repeated spaces",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "UNSUPPORTED   PAGE",
+        text: "",
+      },
+      "unsupported",
+    ],
+    [
+      "a Chinese verification phrase split between characters",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "",
+        text: "请 \n 完成\t验 证",
+      },
+      "verification",
+    ],
+    [
       "a clear logged-out page",
       {
         url: "https://www.douyin.com/login",

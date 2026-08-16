@@ -361,6 +361,40 @@ describe("DouyinConnector", () => {
     expect(polls).toBe(0);
   });
 
+  it("does not poll an explicitly unsupported initial page split by DOM whitespace", async () => {
+    let polls = 0;
+    const page = fakePage({ title: "UNSUPPORTED\n   PAGE", text: "" });
+    const { connector } = harness(page, new BrowserPolicy({ random: () => 0 }), {
+      initialPollAttempts: 2,
+      pollForProgress: async () => {
+        polls += 1;
+      },
+    });
+
+    await expect(collect(connector)).rejects.toMatchObject({
+      name: "ConnectorPauseError",
+      reason: "unsupported-page",
+    });
+    expect(polls).toBe(0);
+  });
+
+  it("does not poll a Chinese verification signal split between DOM nodes", async () => {
+    let polls = 0;
+    const page = fakePage({ title: "", text: "请 \n 完成\t验 证" });
+    const { connector } = harness(page, new BrowserPolicy({ random: () => 0 }), {
+      initialPollAttempts: 2,
+      pollForProgress: async () => {
+        polls += 1;
+      },
+    });
+
+    await expect(collect(connector)).rejects.toMatchObject({
+      name: "ConnectorPauseError",
+      reason: "verification-required",
+    });
+    expect(polls).toBe(0);
+  });
+
   it("pauses an official empty SPA shell after the bounded initial window", async () => {
     let polls = 0;
     const page = fakePage({ cards: [], title: "", text: "" });

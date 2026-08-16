@@ -6,8 +6,25 @@ export interface PageStateInput {
   text: string;
 }
 
-function searchableText(input: PageStateInput): string {
-  return `${input.title}\n${input.text}`.toLowerCase();
+const VERIFICATION_SIGNAL = /请\s*完\s*成\s*验\s*证|安\s*全\s*验\s*证|验\s*证\s*码|captcha|verify\s+you\s+are\s+human|human\s+verification/;
+const LOGGED_OUT_SIGNAL = /请\s*(?:先\s*)?登\s*录|扫\s*码\s*登\s*录|登\s*录\s*后\s*(?:继\s*续|查\s*看|浏\s*览|使\s*用)|sign\s+in\s+to\s+continue|log\s+in\s+to\s+continue/;
+const EXPLICIT_UNSUPPORTED_SIGNAL = /暂\s*不\s*支\s*持|页\s*面\s*(?:不\s*存\s*在|已\s*升\s*级)|unsupported\s+page|page\s+not\s+supported/;
+const EMPTY_SIGNAL = /暂\s*无\s*(?:搜\s*索\s*)?结\s*果|未\s*找\s*到\s*(?:相\s*关\s*)?(?:内\s*容|结\s*果)|没\s*有\s*找\s*到\s*(?:相\s*关\s*)?(?:内\s*容|结\s*果)|no\s+results\s+found|nothing\s+found/;
+
+function normalizeSignalText(value: unknown): string {
+  return typeof value === "string"
+    ? value.normalize("NFKC").replace(/\s+/gu, " ").trim().toLowerCase()
+    : "";
+}
+
+function searchableText(input: Pick<PageStateInput, "title" | "text">): string {
+  return `${normalizeSignalText(input.title)}\n${normalizeSignalText(input.text)}`;
+}
+
+export function hasExplicitUnsupportedPageSignal(
+  input: Pick<PageStateInput, "title" | "text">,
+): boolean {
+  return EXPLICIT_UNSUPPORTED_SIGNAL.test(searchableText(input));
 }
 
 function pathname(url: string): string {
@@ -36,29 +53,29 @@ export function detectPageState(input: PageStateInput): PageState {
 
   // Safety states take precedence so a mixed page never causes more automation.
   if (
-    /请完成验证|安全验证|验证码|captcha|verify you are human|human verification/.test(text)
+    VERIFICATION_SIGNAL.test(text)
     || /(?:^|\/)(?:captcha|verify|verification|security)(?:\/|$)/.test(path)
   ) {
     return "verification";
   }
 
   if (
-    /请(?:先)?登录|扫码登录|登录后(?:继续|查看|浏览|使用)|sign in to continue|log in to continue/.test(text)
+    LOGGED_OUT_SIGNAL.test(text)
     || /(?:^|\/)(?:login|signin|sign-in)(?:\/|$)/.test(path)
   ) {
     return "logged-out";
   }
 
-  if (/暂不支持|页面(?:不存在|已升级)|unsupported page|page not supported/.test(text)) {
+  if (hasExplicitUnsupportedPageSignal(input)) {
     return "unsupported";
   }
 
-  if (/暂无(?:搜索)?结果|未找到(?:相关)?(?:内容|结果)|没有找到(?:相关)?(?:内容|结果)|no results found|nothing found/.test(text)) {
+  if (EMPTY_SIGNAL.test(text)) {
     return "empty";
   }
 
-  const hasSearchContext = /搜索|search/.test(text);
-  const hasVisibleRecordField = /视频|笔记|作者|点赞|评论|收藏|发布/.test(text);
+  const hasSearchContext = /搜\s*索|search/.test(text);
+  const hasVisibleRecordField = /视\s*频|笔\s*记|作\s*者|点\s*赞|评\s*论|收\s*藏|发\s*布/.test(text);
   if (isPlatformUrl(input.url) && hasSearchContext && hasVisibleRecordField) {
     return "content";
   }
