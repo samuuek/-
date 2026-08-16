@@ -1,0 +1,280 @@
+import { randomUUID } from "node:crypto";
+import type Database from "better-sqlite3";
+import type { Platform, SearchFilters, VideoRecord } from "../../src/domain/video";
+
+export interface ListVideosQuery {
+  limit: number;
+  offset: number;
+  platform?: Platform;
+}
+
+export interface CreateSearchJobInput {
+  query: string;
+  hashtags: string[];
+  filters: SearchFilters;
+}
+
+export interface SearchJob {
+  id: string;
+  status: SearchJobStatus;
+  createdAt: string;
+}
+
+export interface SearchJobProgress {
+  scanned: number;
+  matched: number;
+}
+
+export type SearchJobStatus = "running" | "completed" | "cancelled" | "failed";
+export type CompletedSearchJobStatus = Exclude<SearchJobStatus, "running">;
+
+interface VideoRow {
+  platform: Platform;
+  platform_video_id: string | null;
+  canonical_url: string;
+  author_platform_id: string | null;
+  author_name: string;
+  author_url: string;
+  title: string;
+  body: string | null;
+  content_type: string | null;
+  hashtags_json: string;
+  published_at: string | null;
+  followers: number | null;
+  likes: number | null;
+  comments: number | null;
+  collections: number | null;
+  shares: number | null;
+  captured_at: string;
+}
+
+export class VideoRepository {
+  constructor(private readonly database: Database.Database) {}
+
+  upsertVideo(record: VideoRecord): void {
+    this.database.transaction(() => {
+      const authorId = this.upsertAuthor(record);
+      const videoId = this.upsertVideoDetails(record, authorId);
+      const likeFollowerRatio = record.likes !== null && record.followers !== null && record.followers > 0
+        ? record.likes / record.followers
+        : null;
+
+      this.database.prepare(`
+        INSERT INTO video_metrics (
+          video_id, likes, comments, collections, shares, followers, like_follower_ratio, captured_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(video_id, captured_at) DO UPDATE SET
+          likes = excluded.likes,
+          comments = excluded.comments,
+          collections = excluded.collections,
+          shares = excluded.shares,
+          followers = excluded.followers,
+          like_follower_ratio = excluded.like_follower_ratio
+      `).run(
+        videoId,
+        record.likes,
+        record.comments,
+        record.collections,
+        record.shares,
+        record.followers,
+        likeFollowerRatio,
+        record.capturedAt,
+      );
+    })();
+  }
+
+  listVideos(query: ListVideosQuery): VideoRecord[] {
+    if (!Number.isInteger(query.limit) || query.limit < 1) {
+      throw new Error("limit must be a positive integer");
+    }
+    if (!Number.isInteger(query.offset) || query.offset < 0) {
+      throw new Error("offset must be a non-negative integer");
+    }
+
+    const platformFilter = query.platform === undefined ? "" : "WHERE v.platform = ?";
+    const parameters: Array<number | string> = query.platform === undefined
+      ? [query.limit, query.offset]
+      : [query.platform, query.limit, query.offset];
+    const rows = this.database.prepare(`
+      SELECT
+        v.platform,
+        v.platform_video_id,
+        v.canonical_url,
+        a.platform_author_id,
+        a.name AS author_name,
+        a.author_url,
+        v.title,
+        v.body,
+        v.content_type,
+        v.hashtags_json,
+        v.published_at,
+        m.followers,
+        m.likes,
+        m.comments,
+        m.collections,
+        m.shares,
+        m.captured_at
+      FROM videos AS v
+      JOIN authors AS a ON a.id = v.author_id
+      JOIN video_metrics AS m ON m.id = (
+        SELECT latest.id
+        FROM video_metrics AS latest
+        WHERE latest.video_id = v.id
+        ORDER BY latest.captured_at DESC, latest.id DESC
+        LIMIT 1
+      )
+      ${platformFilter}
+      ORDER BY m.captured_at DESC, v.id DESC
+      LIMIT ? OFFSET ?
+    `).all(...parameters) as VideoRow[];
+
+    return rows.map((row) => ({
+      platform: row.platform,
+      platformVideoId: row.platform_video_id,
+      canonicalUrl: row.canonical_url,
+      authorPlatformId: row.author_platform_id,
+      authorName: row.author_name,
+      authorUrl: row.author_url,
+      title: row.title,
+      body: row.body,
+      contentType: row.content_type,
+      hashtags: JSON.parse(row.hashtags_json) as string[],
+      publishedAt: row.published_at,
+      followers: row.followers,
+      likes: row.likes,
+      comments: row.comments,
+      collections: row.collections,
+      shares: row.shares,
+      capturedAt: row.captured_at,
+    }));
+  }
+
+  createSearchJob(input: CreateSearchJobInput): SearchJob {
+    const job: SearchJob = {
+      id: randomUUID(),
+      status: "running",
+      createdAt: new Date().toISOString(),
+    };
+
+    this.database.prepare(`
+      INSERT INTO search_jobs (
+        id, query, hashtags_json, filters_json, platforms_json, status, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      job.id,
+      input.query,
+      JSON.stringify(input.hashtags),
+      JSON.stringify(input.filters),
+      JSON.stringify(input.filters.platforms),
+      job.status,
+      job.createdAt,
+    );
+
+    return job;
+  }
+
+  updateSearchJobProgress(id: string, progress: SearchJobProgress): void {
+    this.database.prepare(`
+      UPDATE search_jobs
+      SET scanned_count = ?, matched_count = ?
+      WHERE id = ?
+    `).run(progress.scanned, progress.matched, id);
+  }
+
+  completeSearchJob(id: string, status: CompletedSearchJobStatus): void {
+    this.database.prepare(`
+      UPDATE search_jobs
+      SET status = ?, completed_at = ?
+      WHERE id = ?
+    `).run(status, new Date().toISOString(), id);
+  }
+
+  private upsertAuthor(record: VideoRecord): number {
+    const timestamp = record.capturedAt;
+    this.database.prepare(`
+      INSERT INTO authors (platform, platform_author_id, name, author_url, followers, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT DO UPDATE SET
+        platform_author_id = excluded.platform_author_id,
+        name = excluded.name,
+        author_url = excluded.author_url,
+        followers = excluded.followers,
+        updated_at = excluded.updated_at
+    `).run(
+      record.platform,
+      record.authorPlatformId,
+      record.authorName,
+      record.authorUrl,
+      record.followers,
+      timestamp,
+    );
+
+    const author = this.database.prepare(`
+      SELECT id
+      FROM authors
+      WHERE platform = ? AND author_url = ?
+    `).get(record.platform, record.authorUrl) as { id: number };
+
+    return author.id;
+  }
+
+  private upsertVideoDetails(record: VideoRecord, authorId: number): number {
+    const existing = this.database.prepare(`
+      SELECT id
+      FROM videos
+      WHERE platform = ?
+        AND (canonical_url = ? OR (? IS NOT NULL AND platform_video_id = ?))
+      ORDER BY CASE WHEN platform_video_id = ? THEN 0 ELSE 1 END
+      LIMIT 1
+    `).get(
+      record.platform,
+      record.canonicalUrl,
+      record.platformVideoId,
+      record.platformVideoId,
+      record.platformVideoId,
+    ) as { id: number } | undefined;
+
+    if (existing === undefined) {
+      const inserted = this.database.prepare(`
+        INSERT INTO videos (
+          platform, platform_video_id, canonical_url, author_id, title, body, content_type,
+          hashtags_json, published_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        record.platform,
+        record.platformVideoId,
+        record.canonicalUrl,
+        authorId,
+        record.title,
+        record.body,
+        record.contentType,
+        JSON.stringify(record.hashtags),
+        record.publishedAt,
+        record.capturedAt,
+        record.capturedAt,
+      );
+
+      return Number(inserted.lastInsertRowid);
+    }
+
+    this.database.prepare(`
+      UPDATE videos
+      SET platform_video_id = COALESCE(?, platform_video_id), canonical_url = ?, author_id = ?, title = ?, body = ?,
+          content_type = ?, hashtags_json = ?, published_at = ?, updated_at = ?
+      WHERE id = ?
+    `).run(
+      record.platformVideoId,
+      record.canonicalUrl,
+      authorId,
+      record.title,
+      record.body,
+      record.contentType,
+      JSON.stringify(record.hashtags),
+      record.publishedAt,
+      record.capturedAt,
+      existing.id,
+    );
+
+    return existing.id;
+  }
+}
