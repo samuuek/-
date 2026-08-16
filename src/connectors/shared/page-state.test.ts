@@ -76,6 +76,51 @@ describe("detectPageState", () => {
       "logged-out",
     ],
     [
+      "a complete Chinese login prompt: 请登录后继续浏览",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "",
+        text: "请登录后继续浏览",
+      },
+      "logged-out",
+    ],
+    [
+      "a complete Chinese login prompt: 请先登录后继续",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "",
+        text: "请先登录后继续",
+      },
+      "logged-out",
+    ],
+    [
+      "a complete Chinese login prompt: 扫码登录后继续",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "",
+        text: "扫码登录后继续",
+      },
+      "logged-out",
+    ],
+    [
+      "a complete Chinese login prompt: 登录后继续浏览",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "",
+        text: "登录后继续浏览",
+      },
+      "logged-out",
+    ],
+    [
+      "a complete Chinese verification prompt ending in 后继续",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "",
+        text: "请完成验证后继续",
+      },
+      "verification",
+    ],
+    [
       "an empty result page",
       {
         url: "https://www.douyin.com/search/coffee",
@@ -144,6 +189,24 @@ describe("detectPageState", () => {
         url: "https://www.douyin.com/search/coffee",
         title: "",
         text: "REVERIFY YOU ARE HUMANIZED LANGUAGE 搜索 视频 作者",
+      },
+      "content",
+    ],
+    [
+      "does not classify a verification-topic continuation as a verification page",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "",
+        text: "安全验证后续技巧 搜索 视频 作者",
+      },
+      "content",
+    ],
+    [
+      "does not classify a verification prompt continuation as a verification page",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "",
+        text: "请完成验证后续教程 搜索 视频 作者",
       },
       "content",
     ],

@@ -416,6 +416,62 @@ describe("DouyinConnector", () => {
     expect(polls).toBe(0);
   });
 
+  it.each([
+    ["请登录后继续浏览"],
+    ["请先登录后继续"],
+    ["扫码登录后继续"],
+    ["登录后继续浏览"],
+  ] as const)("pauses a complete Chinese login prompt without polling: %s", async (text) => {
+    let polls = 0;
+    const page = fakePage({ title: "", text });
+    const { connector } = harness(page, new BrowserPolicy({ random: () => 0 }), {
+      pollForProgress: async () => {
+        polls += 1;
+      },
+    });
+
+    await expect(collect(connector)).rejects.toMatchObject({
+      name: "ConnectorPauseError",
+      reason: "login-expired",
+    });
+    expect(polls).toBe(0);
+  });
+
+  it("pauses a complete Chinese verification prompt without polling", async () => {
+    let polls = 0;
+    const page = fakePage({ title: "", text: "请完成验证后继续" });
+    const { connector } = harness(page, new BrowserPolicy({ random: () => 0 }), {
+      pollForProgress: async () => {
+        polls += 1;
+      },
+    });
+
+    await expect(collect(connector)).rejects.toMatchObject({
+      name: "ConnectorPauseError",
+      reason: "verification-required",
+    });
+    expect(polls).toBe(0);
+  });
+
+  it.each([
+    ["verification topic continuation", "安全验证后续技巧 搜索 视频 作者"],
+    ["verification prompt continuation", "请完成验证后续教程 搜索 视频 作者"],
+  ] as const)("collects an ordinary %s without polling or a typed pause", async (_caseName, text) => {
+    let polls = 0;
+    const page = fakePage({ title: "", text });
+    const { connector } = harness(page, new BrowserPolicy({ random: () => 0 }), {
+      pollForProgress: async () => {
+        polls += 1;
+      },
+    });
+
+    await expect(collect(connector, {
+      ...request,
+      filters: { ...request.filters, perPlatformLimit: 1 },
+    })).resolves.toMatchObject([{ platformVideoId: "7345678901234567890" }]);
+    expect(polls).toBe(0);
+  });
+
   it("pauses an official empty SPA shell after the bounded initial window", async () => {
     let polls = 0;
     const page = fakePage({ cards: [], title: "", text: "" });

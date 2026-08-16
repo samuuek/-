@@ -8,13 +8,16 @@ export interface PageStateInput {
 
 const TOKEN_START = "(?:^|[^\\p{L}\\p{N}_])";
 const TOKEN_END = "(?:$|[^\\p{L}\\p{N}_])";
+const SYSTEM_CONTINUATION = "(?:(?:才\\s*能\\s*)?继\\s*续(?:\\s*(?:浏\\s*览|访\\s*问))?|查\\s*看|浏\\s*览|使\\s*用)";
+const CHINESE_VERIFICATION_SIGNAL = `(?:(?:请\\s*完\\s*成\\s*验\\s*证|安\\s*全\\s*验\\s*证)(?:\\s*后\\s*${SYSTEM_CONTINUATION})?|验\\s*证\\s*码)`;
+const CHINESE_LOGIN_SIGNAL = `(?:请\\s*(?:先\\s*)?登\\s*录|扫\\s*码\\s*登\\s*录|登\\s*录)\\s*后\\s*${SYSTEM_CONTINUATION}`;
 
 const VERIFICATION_SIGNAL = new RegExp(
-  `${TOKEN_START}(?:请\\s*完\\s*成\\s*验\\s*证|安\\s*全\\s*验\\s*证|验\\s*证\\s*码)(?:${TOKEN_END}|后)|${TOKEN_START}(?:captcha|verify\\s+you\\s+are\\s+human|human\\s+verification)${TOKEN_END}`,
+  `${TOKEN_START}(?:${CHINESE_VERIFICATION_SIGNAL}|captcha|verify\\s+you\\s+are\\s+human|human\\s+verification)${TOKEN_END}`,
   "u",
 );
 const LOGGED_OUT_SIGNAL = new RegExp(
-  `${TOKEN_START}(?:请\\s*(?:先\\s*)?登\\s*录|扫\\s*码\\s*登\\s*录|登\\s*录\\s*后\\s*(?:继\\s*续|查\\s*看|浏\\s*览|使\\s*用)|sign\\s+in\\s+to\\s+continue|log\\s+in\\s+to\\s+continue)${TOKEN_END}`,
+  `${TOKEN_START}(?:${CHINESE_LOGIN_SIGNAL}|sign\\s+in\\s+to\\s+continue|log\\s+in\\s+to\\s+continue)${TOKEN_END}`,
   "u",
 );
 const EXPLICIT_UNSUPPORTED_SIGNAL = new RegExp(
