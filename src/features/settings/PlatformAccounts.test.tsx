@@ -22,12 +22,12 @@ function installAccountApi() {
   return accounts;
 }
 
-describe("PlatformAccounts", () => {
-  afterEach(() => {
-    cleanup();
-    Reflect.deleteProperty(window, "radar");
-  });
+afterEach(() => {
+  cleanup();
+  Reflect.deleteProperty(window, "radar");
+});
 
+describe("PlatformAccounts", () => {
   it("shows each account independently with the action appropriate to its status", async () => {
     installAccountApi();
 
@@ -57,9 +57,48 @@ describe("PlatformAccounts", () => {
     expect(await screen.findByText("抖音 未登录")).toBeVisible();
     expect(screen.getByText("小红书 等待验证")).toBeVisible();
   });
+
+  it("fails closed when the accounts bridge is unavailable", async () => {
+    Object.defineProperty(window, "radar", {
+      configurable: true,
+      value: {},
+    });
+
+    render(<PlatformAccounts />);
+
+    expect(await screen.findByText("账号服务不可用")).toBeVisible();
+    expect(screen.getByText("抖音 未登录")).toBeVisible();
+    expect(screen.getByText("小红书 未登录")).toBeVisible();
+    expect(screen.getByRole("button", { name: "抖音 扫码登录" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "小红书 扫码登录" })).toBeDisabled();
+  });
 });
 
 describe("authenticated search platform availability", () => {
+  it("defaults both platforms to visible and disabled without account status", () => {
+    const filters: SearchFilters = {
+      platforms: ["douyin", "xiaohongshu"],
+      maxFollowers: 50_000,
+      minLikes: 10_000,
+      minLikeFollowerRatio: 0.3,
+      publishedWithinDays: 7,
+      perPlatformLimit: 50,
+    };
+    render(<SearchControls
+      searchText="职场成长"
+      onSearchTextChange={vi.fn()}
+      filters={filters}
+      onFiltersChange={vi.fn()}
+      running={false}
+      onStart={vi.fn()}
+      onCancel={vi.fn()}
+    />);
+
+    expect(screen.getByLabelText("抖音")).toBeDisabled();
+    expect(screen.getByLabelText("小红书")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "开始搜索" })).toBeDisabled();
+  });
+
   it("keeps logged-out platforms visible but disabled", () => {
     const onFiltersChange = vi.fn();
     const filters: SearchFilters = {

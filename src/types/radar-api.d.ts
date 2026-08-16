@@ -31,7 +31,7 @@ export type SearchStartResult =
   | { status: "busy"; activeJobId: string };
 
 export interface RadarApi {
-  accounts: {
+  accounts?: {
     getStatus(platform: Platform): Promise<AccountStatus>;
     openLogin(platform: Platform): Promise<AccountStatus>;
     clearSession(platform: Platform): Promise<void>;

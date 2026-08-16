@@ -40,7 +40,14 @@ function installRadarApi(records: SearchResultRecord[]) {
   };
   Object.defineProperty(window, "radar", {
     configurable: true,
-    value: { search },
+    value: {
+      accounts: {
+        getStatus: vi.fn(async () => "authenticated" as const),
+        openLogin: vi.fn(async () => "verification-required" as const),
+        clearSession: vi.fn(async () => undefined),
+      },
+      search,
+    },
   });
   return {
     ...search,

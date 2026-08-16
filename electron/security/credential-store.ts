@@ -65,11 +65,32 @@ function isSessionMetadata(value: unknown): value is SessionMetadata {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
   if (Object.keys(record).some((key) => !allowedKeys.has(key as keyof SessionMetadata))) return false;
-  return allowedPlatforms.has(record.platform as Platform)
-    && typeof record.profileDirectory === "string"
-    && record.profileDirectory.length > 0
-    && allowedStatuses.has(record.status as AccountStatus)
-    && (record.lastVerifiedAt === null || typeof record.lastVerifiedAt === "string");
+  if (!allowedPlatforms.has(record.platform as Platform)
+    || typeof record.profileDirectory !== "string"
+    || record.profileDirectory.length === 0
+    || containsCredentialMaterial(record.profileDirectory)
+    || !allowedStatuses.has(record.status as AccountStatus)) return false;
+  const status = record.status as AccountStatus;
+  if (status !== "authenticated") return record.lastVerifiedAt === null;
+  return typeof record.lastVerifiedAt === "string"
+    && isCanonicalIsoTimestamp(record.lastVerifiedAt)
+    && !containsCredentialMaterial(record.lastVerifiedAt);
+}
+
+function isCanonicalIsoTimestamp(value: string): boolean {
+  try {
+    return new Date(value).toISOString() === value;
+  } catch {
+    return false;
+  }
+}
+
+function containsCredentialMaterial(value: string): boolean {
+  return /[\u0000-\u001f\u007f]/u.test(value)
+    || /password|passcode|sms[\s_-]*code/iu.test(value)
+    || /(?:^|\s)(?:cookie|set-cookie|authorization|proxy-authorization)\s*:/iu.test(value)
+    || /\bbearer\s+\S+/iu.test(value)
+    || /(?:^|[;\s])[A-Za-z0-9_.-]+\s*=\s*[^;\s]+(?:\s*;|$)/u.test(value);
 }
 
 function isMissingFile(error: unknown): boolean {
@@ -81,6 +102,7 @@ export class CredentialStore implements SessionMetadataStore {
   private readonly readEncryptedFile: (filePath: string) => Promise<Buffer>;
   private readonly writeEncryptedFile: (filePath: string, contents: Buffer) => Promise<void>;
   private readonly removeEncryptedFile: (filePath: string) => Promise<void>;
+  private mutationTail: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: CredentialStoreOptions) {
     this.availability = options.safeStorage.isEncryptionAvailable()
@@ -98,6 +120,7 @@ export class CredentialStore implements SessionMetadataStore {
 
   async load(platform: Platform): Promise<SessionMetadata | null> {
     if (!this.availability.available) return null;
+    await this.mutationTail;
     const records = await this.readRecords();
     return records[platform] ?? null;
   }
@@ -105,24 +128,37 @@ export class CredentialStore implements SessionMetadataStore {
   async save(record: SessionMetadata): Promise<CredentialStoreSaveResult> {
     if (!isSessionMetadata(record)) throw new UnsafeCredentialValueError();
     if (!this.availability.available) return { status: "unavailable", reason: this.availability.reason };
-    const records = await this.readRecords();
-    records[record.platform] = record;
-    const encrypted = this.options.safeStorage.encryptString(JSON.stringify(records));
-    await this.writeEncryptedFile(this.options.filePath, encrypted);
-    return { status: "stored" };
+    return this.enqueueMutation(async () => {
+      const records = await this.readRecords();
+      records[record.platform] = record;
+      const encrypted = this.options.safeStorage.encryptString(JSON.stringify(records));
+      await this.writeEncryptedFile(this.options.filePath, encrypted);
+      return { status: "stored" };
+    });
   }
 
   async remove(platform: Platform): Promise<void> {
-    if (!this.availability.available) return;
-    const records = await this.readRecords();
-    if (!(platform in records)) return;
-    delete records[platform];
-    if (Object.keys(records).length === 0) {
+    if (!this.availability.available) {
       await this.removeEncryptedFile(this.options.filePath);
       return;
     }
-    const encrypted = this.options.safeStorage.encryptString(JSON.stringify(records));
-    await this.writeEncryptedFile(this.options.filePath, encrypted);
+    await this.enqueueMutation(async () => {
+      const records = await this.readRecords();
+      if (!(platform in records)) return;
+      delete records[platform];
+      if (Object.keys(records).length === 0) {
+        await this.removeEncryptedFile(this.options.filePath);
+        return;
+      }
+      const encrypted = this.options.safeStorage.encryptString(JSON.stringify(records));
+      await this.writeEncryptedFile(this.options.filePath, encrypted);
+    });
+  }
+
+  private enqueueMutation<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.mutationTail.then(operation, operation);
+    this.mutationTail = result.then(() => undefined, () => undefined);
+    return result;
   }
 
   private async readRecords(): Promise<Partial<Record<Platform, SessionMetadata>>> {

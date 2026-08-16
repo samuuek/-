@@ -60,6 +60,7 @@ interface SessionManagerOptions {
 
 export class SessionManager {
   private readonly contexts = new Map<Platform, PersistentBrowserContext>();
+  private readonly operationTails = new Map<Platform, Promise<void>>();
   private readonly removeProfileDirectory: (profileDirectory: string) => Promise<void>;
   private readonly now: () => Date;
 
@@ -71,6 +72,22 @@ export class SessionManager {
   }
 
   async openLogin(platform: Platform): Promise<AccountStatus> {
+    return this.enqueuePlatformOperation(platform, () => this.openLoginUnlocked(platform));
+  }
+
+  async getStatus(platform: Platform): Promise<AccountStatus> {
+    return this.enqueuePlatformOperation(platform, () => this.getStatusUnlocked(platform));
+  }
+
+  async getContext(platform: Platform): Promise<PersistentBrowserContext | null> {
+    return this.enqueuePlatformOperation(platform, () => this.getContextUnlocked(platform));
+  }
+
+  async clearSession(platform: Platform): Promise<void> {
+    await this.enqueuePlatformOperation(platform, () => this.clearSessionUnlocked(platform));
+  }
+
+  private async openLoginUnlocked(platform: Platform): Promise<AccountStatus> {
     const profileDirectory = this.profileDirectory(platform);
     let context = this.contexts.get(platform);
     if (context === undefined) {
@@ -83,15 +100,31 @@ export class SessionManager {
       platform,
       profileDirectory,
       status,
-      lastVerifiedAt: this.now().toISOString(),
+      lastVerifiedAt: null,
     });
     return status;
   }
 
-  async getStatus(platform: Platform): Promise<AccountStatus> {
+  private async getStatusUnlocked(platform: Platform): Promise<AccountStatus> {
     const metadata = await this.options.credentialStore.load(platform);
+    if (metadata !== null && (
+      metadata.platform !== platform
+      || metadata.profileDirectory !== this.profileDirectory(platform)
+    )) {
+      await this.options.credentialStore.remove(platform);
+      return "logged-out";
+    }
     const currentStatus = metadata?.status ?? "logged-out";
-    const detected = await this.contexts.get(platform)?.detectStatus?.(platform);
+    let context = this.contexts.get(platform);
+    if (currentStatus === "authenticated" && context === undefined) {
+      context = await this.options.launchPersistentContext(this.profileDirectory(platform), { headless: false });
+      this.contexts.set(platform, context);
+    }
+    const detected = await context?.detectStatus?.(platform);
+    if (currentStatus === "authenticated" && detected === undefined) {
+      await this.saveStatus(platform, "expired");
+      return "expired";
+    }
     if (detected === undefined) return currentStatus;
     const status: AccountStatus = detected === "authenticated"
       ? "authenticated"
@@ -99,26 +132,17 @@ export class SessionManager {
         ? "expired"
         : currentStatus;
     if (status !== currentStatus) {
-      await this.options.credentialStore.save({
-        platform,
-        profileDirectory: this.profileDirectory(platform),
-        status,
-        lastVerifiedAt: this.now().toISOString(),
-      });
+      await this.saveStatus(platform, status);
     }
     return status;
   }
 
-  async getContext(platform: Platform): Promise<PersistentBrowserContext | null> {
-    const existing = this.contexts.get(platform);
-    if (existing !== undefined) return existing;
-    if (await this.getStatus(platform) !== "authenticated") return null;
-    const context = await this.options.launchPersistentContext(this.profileDirectory(platform), { headless: false });
-    this.contexts.set(platform, context);
-    return context;
+  private async getContextUnlocked(platform: Platform): Promise<PersistentBrowserContext | null> {
+    if (await this.getStatusUnlocked(platform) !== "authenticated") return null;
+    return this.contexts.get(platform) ?? null;
   }
 
-  async clearSession(platform: Platform): Promise<void> {
+  private async clearSessionUnlocked(platform: Platform): Promise<void> {
     const context = this.contexts.get(platform);
     if (context !== undefined) {
       await context.close();
@@ -126,6 +150,26 @@ export class SessionManager {
     }
     await this.removeProfileDirectory(this.profileDirectory(platform));
     await this.options.credentialStore.remove(platform);
+  }
+
+  private async saveStatus(platform: Platform, status: AccountStatus): Promise<void> {
+    await this.options.credentialStore.save({
+      platform,
+      profileDirectory: this.profileDirectory(platform),
+      status,
+      lastVerifiedAt: status === "authenticated" ? this.now().toISOString() : null,
+    });
+  }
+
+  private enqueuePlatformOperation<T>(platform: Platform, operation: () => Promise<T>): Promise<T> {
+    const previous = this.operationTails.get(platform) ?? Promise.resolve();
+    const result = previous.then(operation, operation);
+    const tail = result.then(() => undefined, () => undefined);
+    this.operationTails.set(platform, tail);
+    void tail.then(() => {
+      if (this.operationTails.get(platform) === tail) this.operationTails.delete(platform);
+    });
+    return result;
   }
 
   private profileDirectory(platform: Platform): SessionMetadata["profileDirectory"] {

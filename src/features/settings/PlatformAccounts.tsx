@@ -19,18 +19,19 @@ const initialStatuses: PlatformAccountStatuses = {
   xiaohongshu: "logged-out",
 };
 
-export function usePlatformAccountStatuses(): { statuses: PlatformAccountStatuses; loaded: boolean } {
+export function usePlatformAccountStatuses(): { statuses: PlatformAccountStatuses; loaded: boolean; available: boolean } {
   const [statuses, setStatuses] = useState<PlatformAccountStatuses>(initialStatuses);
   const [loaded, setLoaded] = useState(false);
+  const [available, setAvailable] = useState(false);
 
   useEffect(() => {
     let active = true;
     const accounts = window.radar.accounts;
     if (accounts === undefined) {
-      setStatuses({ douyin: "authenticated", xiaohongshu: "authenticated" });
       setLoaded(true);
       return () => { active = false; };
     }
+    setAvailable(true);
     const refresh = () => {
       void Promise.all(platforms.map(async (platform) => [platform, await accounts.getStatus(platform)] as const))
         .then((entries) => {
@@ -40,7 +41,10 @@ export function usePlatformAccountStatuses(): { statuses: PlatformAccountStatuse
           }
         })
         .catch(() => {
-          if (active) setLoaded(true);
+          if (active) {
+            setLoaded(true);
+            setAvailable(false);
+          }
         });
     };
     refresh();
@@ -51,7 +55,7 @@ export function usePlatformAccountStatuses(): { statuses: PlatformAccountStatuse
     };
   }, []);
 
-  return { statuses, loaded };
+  return { statuses, loaded, available };
 }
 
 export function PlatformAccounts() {
@@ -61,12 +65,16 @@ export function PlatformAccounts() {
   useEffect(() => setStatuses(accountState.statuses), [accountState.statuses]);
 
   const openLogin = async (platform: Platform) => {
-    const status = await window.radar.accounts.openLogin(platform);
+    const accounts = window.radar.accounts;
+    if (accounts === undefined) return;
+    const status = await accounts.openLogin(platform);
     setStatuses((current) => ({ ...current, [platform]: status }));
   };
 
   const clearSession = async (platform: Platform) => {
-    await window.radar.accounts.clearSession(platform);
+    const accounts = window.radar.accounts;
+    if (accounts === undefined) return;
+    await accounts.clearSession(platform);
     setStatuses((current) => ({ ...current, [platform]: "logged-out" }));
   };
 
@@ -75,6 +83,7 @@ export function PlatformAccounts() {
       <header className="settings-header">
         <h2 id="platform-accounts-heading">平台账号</h2>
         <p>登录状态与浏览器资料分别保存在此电脑，每个平台互不影响。</p>
+        {accountState.loaded && !accountState.available && <p role="status">账号服务不可用</p>}
       </header>
       <div className="account-grid">
         {platforms.map((platform) => {
@@ -90,7 +99,7 @@ export function PlatformAccounts() {
                 <button
                   className="primary-button"
                   type="button"
-                  disabled={!accountState.loaded}
+                  disabled={!accountState.loaded || !accountState.available}
                   aria-label={`${name} ${status === "logged-out" ? "扫码登录" : "重新登录"}`}
                   onClick={() => void openLogin(platform)}
                 >
@@ -100,7 +109,7 @@ export function PlatformAccounts() {
                   <button
                     className="secondary-button"
                     type="button"
-                    disabled={!accountState.loaded}
+                    disabled={!accountState.loaded || !accountState.available}
                     aria-label={`${name} 退出登录`}
                     onClick={() => void clearSession(platform)}
                   >

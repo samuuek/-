@@ -26,7 +26,7 @@ export function SearchControls({
   running,
   onStart,
   onCancel,
-  platformStatuses = { douyin: "authenticated", xiaohongshu: "authenticated" },
+  platformStatuses = { douyin: "logged-out", xiaohongshu: "logged-out" },
   platformStatusesLoaded = true,
 }: SearchControlsProps) {
   const availablePlatforms = filters.platforms.filter((platform) => platformStatuses[platform] === "authenticated");
