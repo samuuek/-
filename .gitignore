@@ -1,0 +1,10 @@
+.worktrees/
+.superpowers/
+node_modules/
+dist/
+release/
+*.log
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.env
