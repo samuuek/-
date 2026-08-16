@@ -13,6 +13,15 @@ describe("low-follower/high-like filtering", () => {
     expect(matchesSearchFilters(missingFollowersVideo, DEFAULT_FILTERS, new Date("2026-08-16T00:00:00Z"))).toBe(false);
   });
 
+  it("rejects a record published after the search time", () => {
+    const futureVideo = {
+      ...qualifyingVideo,
+      publishedAt: "2026-08-17T00:00:00Z",
+    };
+
+    expect(matchesSearchFilters(futureVideo, DEFAULT_FILTERS, new Date("2026-08-16T00:00:00Z"))).toBe(false);
+  });
+
   it("never invents a ratio", () => {
     expect(calculateLikeFollowerRatio(12_000, null)).toBeNull();
     expect(calculateLikeFollowerRatio(12_000, 0)).toBeNull();

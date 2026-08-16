@@ -54,6 +54,10 @@ export function matchesSearchFilters(
       return false;
     }
 
+    if (publishedAt > now) {
+      return false;
+    }
+
     const earliestPublishedAt = new Date(now.getTime());
     earliestPublishedAt.setUTCDate(earliestPublishedAt.getUTCDate() - filters.publishedWithinDays);
     if (publishedAt < earliestPublishedAt) {
