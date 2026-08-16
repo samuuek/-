@@ -5,9 +5,10 @@ interface ResultListProps {
   videos: readonly VideoRecord[];
   selected: ReadonlySet<string>;
   onToggleSelected(video: VideoRecord): void;
+  onAnalyze(video: VideoRecord): void;
 }
 
-export function ResultList({ videos, selected, onToggleSelected }: ResultListProps) {
+export function ResultList({ videos, selected, onToggleSelected, onAnalyze }: ResultListProps) {
   if (videos.length === 0) {
     return <div className="empty-state">输入主题开始寻找低粉高赞视频。</div>;
   }
@@ -16,7 +17,15 @@ export function ResultList({ videos, selected, onToggleSelected }: ResultListPro
     <section className="result-list" aria-label="搜索结果">
       {videos.map((video) => {
         const key = videoStableKey(video);
-        return <ResultCard key={key} video={video} selected={selected.has(key)} onSelectedChange={() => onToggleSelected(video)} />;
+        return (
+          <ResultCard
+            key={key}
+            video={video}
+            selected={selected.has(key)}
+            onSelectedChange={() => onToggleSelected(video)}
+            onAnalyze={onAnalyze}
+          />
+        );
       })}
     </section>
   );

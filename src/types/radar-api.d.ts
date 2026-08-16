@@ -2,6 +2,7 @@ import type { SearchProgress, SearchRequest } from "../connectors/platform-conne
 import type { VideoRecord } from "../domain/video";
 
 export interface ResultPageQuery {
+  jobId?: string;
   limit: number;
   offset: number;
 }

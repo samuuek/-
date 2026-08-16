@@ -5,6 +5,7 @@ interface ResultCardProps {
   video: VideoRecord;
   selected: boolean;
   onSelectedChange(): void;
+  onAnalyze(video: VideoRecord): void;
 }
 
 function formatMetric(value: number | null): string {
@@ -23,7 +24,7 @@ function formatDate(value: string | null): string {
   return new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "short", day: "numeric" }).format(new Date(value));
 }
 
-export function ResultCard({ video, selected, onSelectedChange }: ResultCardProps) {
+export function ResultCard({ video, selected, onSelectedChange, onAnalyze }: ResultCardProps) {
   const platformName = video.platform === "douyin" ? "抖音" : "小红书";
   const selectionLabel = `选择视频：${video.title}`;
 
@@ -54,7 +55,7 @@ export function ResultCard({ video, selected, onSelectedChange }: ResultCardProp
       <div className="result-card__actions">
         <a href={video.canonicalUrl} target="_blank" rel="noreferrer">打开原视频</a>
         <a href={video.authorUrl} target="_blank" rel="noreferrer">作者主页</a>
-        <button type="button">拆解视频</button>
+        <button type="button" onClick={() => onAnalyze(video)}>拆解视频</button>
       </div>
       <span className="sr-only">{videoStableKey(video)}</span>
     </article>

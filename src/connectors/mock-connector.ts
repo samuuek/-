@@ -16,6 +16,7 @@ export class MockConnector implements PlatformConnector {
     readonly platform: Platform,
     private readonly records: readonly VideoRecord[],
     private readonly loginState: "authenticated" | "expired" = "authenticated",
+    private readonly recordDelayMs = 0,
   ) {}
 
   async checkLogin(signal: AbortSignal): Promise<"authenticated" | "expired"> {
@@ -25,6 +26,9 @@ export class MockConnector implements PlatformConnector {
 
   async *search(_request: SearchRequest, signal: AbortSignal): AsyncIterable<VideoRecord> {
     for (const record of this.records) {
+      if (this.recordDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, this.recordDelayMs));
+      }
       throwIfAborted(signal);
       yield record;
     }

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_FILTERS } from "../../domain/filters";
 import { videoStableKey, type SearchFilters, type VideoRecord } from "../../domain/video";
+import type { SearchProgressEvent } from "../../types/radar-api";
 
 export type ResultSort = "likes" | "followers" | "ratio" | "comments" | "publishedAt";
 
@@ -50,29 +51,42 @@ export function useSearchStore() {
   const [jobId, setJobId] = useState<string | null>(null);
   const [progressText, setProgressText] = useState("等待搜索");
   const [running, setRunning] = useState(false);
+  const activeJobId = useRef<string | null>(null);
+  const starting = useRef(false);
+  const pendingProgress = useRef(new Map<string, SearchProgressEvent>());
 
-  const refreshResults = useCallback(async () => {
-    const next = await window.radar.search.listResults({ limit: 1_000, offset: 0 });
+  const refreshResults = useCallback(async (jobId?: string) => {
+    const next = await window.radar.search.listResults({ ...(jobId === undefined ? {} : { jobId }), limit: 1_000, offset: 0 });
     setRecords(next.items);
     setTotal(next.total);
   }, []);
 
+  const applyProgress = useCallback((event: SearchProgressEvent) => {
+    const platform = event.progress.platform === "douyin" ? "抖音" : "小红书";
+    setProgressText(
+      event.cancelled
+        ? "搜索已取消，已保留当前结果"
+        : `${platform}：已读取 ${event.progress.scanned} 条，找到 ${event.progress.matched} 条`,
+    );
+    void refreshResults(event.jobId);
+    if (event.done) {
+      setRunning(false);
+      setJobId(null);
+      activeJobId.current = null;
+    }
+  }, [refreshResults]);
+
   useEffect(() => {
     void refreshResults();
     return window.radar.search.onProgress((event) => {
-      const platform = event.progress.platform === "douyin" ? "抖音" : "小红书";
-      setProgressText(
-        event.cancelled
-          ? "搜索已取消，已保留当前结果"
-          : `${platform}：已读取 ${event.progress.scanned} 条，找到 ${event.progress.matched} 条`,
-      );
-      void refreshResults();
-      if (event.done) {
-        setRunning(false);
-        setJobId(null);
+      if (activeJobId.current === null && starting.current) {
+        pendingProgress.current.set(event.jobId, event);
+        return;
       }
+      if (event.jobId !== activeJobId.current) return;
+      applyProgress(event);
     });
-  }, [refreshResults]);
+  }, [applyProgress, refreshResults]);
 
   const sortedRecords = useMemo(() => sortVideos(records, sort), [records, sort]);
   const pageCount = Math.max(1, Math.ceil(sortedRecords.length / pageSize));
@@ -84,12 +98,29 @@ export function useSearchStore() {
   }, []);
 
   const start = useCallback(async () => {
-    const terms = parseSearchText(searchText);
-    const started = await window.radar.search.start({ ...terms, filters });
-    setJobId(started.jobId);
+    if (starting.current || activeJobId.current !== null) return;
+    starting.current = true;
     setRunning(true);
     setProgressText("正在检查平台登录状态…");
-  }, [filters, searchText]);
+    setRecords([]);
+    setTotal(0);
+    setPage(1);
+    const terms = parseSearchText(searchText);
+    try {
+      const started = await window.radar.search.start({ ...terms, filters });
+      activeJobId.current = started.jobId;
+      setJobId(started.jobId);
+      const pending = pendingProgress.current.get(started.jobId);
+      pendingProgress.current.clear();
+      if (pending === undefined) void refreshResults(started.jobId);
+      else applyProgress(pending);
+    } catch {
+      setRunning(false);
+      setProgressText("搜索启动失败，请重试");
+    } finally {
+      starting.current = false;
+    }
+  }, [applyProgress, filters, refreshResults, searchText]);
 
   const cancel = useCallback(async () => {
     if (jobId === null) return;

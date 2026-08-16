@@ -1,9 +1,28 @@
+import { useState } from "react";
+import { videoStableKey, type VideoRecord } from "../../domain/video";
 import { ResultList } from "./ResultList";
 import { SearchControls } from "./SearchControls";
 import { useSearchStore, type ResultSort } from "./search-store";
 
 export function SearchPage() {
   const store = useSearchStore();
+  const [analysisTarget, setAnalysisTarget] = useState<VideoRecord | null>(null);
+
+  if (analysisTarget !== null) {
+    return (
+      <section className="analysis-handoff" aria-label="视频拆解准备">
+        <button className="secondary-button" type="button" onClick={() => setAnalysisTarget(null)}>返回搜索结果</button>
+        <h2>视频拆解准备</h2>
+        <p>已把这条视频交给本地分析流程。AI 拆解将在后续阶段接入。</p>
+        <div className="analysis-handoff__record">
+          <span>视频标识 {videoStableKey(analysisTarget)}</span>
+          <strong>{analysisTarget.title}</strong>
+          <span>{analysisTarget.authorName}</span>
+          <a href={analysisTarget.canonicalUrl} target="_blank" rel="noreferrer">查看待拆解原视频</a>
+        </div>
+      </section>
+    );
+  }
 
   return (
     <div className="search-page">
@@ -33,12 +52,17 @@ export function SearchPage() {
       <section className="results-toolbar" aria-label="结果工具栏">
         <strong>找到 {store.total} 条</strong>
         <span>已选择 {store.selected.size} 条</span>
-        <label>排序<select value={store.sort} onChange={(event) => store.setSort(event.target.value as ResultSort)}><option value="likes">点赞数</option><option value="followers">粉丝数</option><option value="ratio">赞粉比</option><option value="comments">评论数</option><option value="publishedAt">发布时间</option></select></label>
+        <label>排序<select aria-label="排序" value={store.sort} onChange={(event) => store.setSort(event.target.value as ResultSort)}><option value="likes">点赞数</option><option value="followers">粉丝数</option><option value="ratio">赞粉比</option><option value="comments">评论数</option><option value="publishedAt">发布时间</option></select></label>
         <label>每页<select aria-label="每页数量" value={store.pageSize} onChange={(event) => store.setPageSize(Number(event.target.value))}><option value="10">10</option><option value="20">20</option><option value="50">50</option></select></label>
         <button className="secondary-button" type="button" disabled={store.total === 0}>导出结果</button>
       </section>
 
-      <ResultList videos={store.visibleRecords} selected={store.selected} onToggleSelected={store.toggleSelected} />
+      <ResultList
+        videos={store.visibleRecords}
+        selected={store.selected}
+        onToggleSelected={store.toggleSelected}
+        onAnalyze={setAnalysisTarget}
+      />
 
       <nav className="pagination" aria-label="结果分页">
         <button type="button" onClick={() => store.setPage(Math.max(1, store.page - 1))} disabled={store.page === 1} aria-label="上一页">‹</button>

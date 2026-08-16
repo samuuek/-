@@ -1,7 +1,8 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VideoRecord } from "../../domain/video";
+import type { SearchProgressEvent } from "../../types/radar-api";
 import { SearchPage } from "./SearchPage";
 
 const completeVideo: VideoRecord = {
@@ -25,17 +26,24 @@ const completeVideo: VideoRecord = {
 };
 
 function installRadarApi(records: VideoRecord[]) {
+  let progressListener: ((event: SearchProgressEvent) => void) | undefined;
   const search = {
     start: vi.fn().mockResolvedValue({ jobId: "00000000-0000-4000-8000-000000000000" }),
     cancel: vi.fn().mockResolvedValue({ cancelled: true }),
     listResults: vi.fn().mockResolvedValue({ items: records, total: records.length }),
-    onProgress: vi.fn().mockReturnValue(() => undefined),
+    onProgress: vi.fn((listener: (event: SearchProgressEvent) => void) => {
+      progressListener = listener;
+      return () => undefined;
+    }),
   };
   Object.defineProperty(window, "radar", {
     configurable: true,
     value: { search },
   });
-  return search;
+  return {
+    ...search,
+    emitProgress: (event: SearchProgressEvent) => progressListener?.(event),
+  };
 }
 
 describe("SearchPage", () => {
@@ -103,8 +111,17 @@ describe("SearchPage", () => {
         perPlatformLimit: 20,
       },
     }));
-    await user.click(screen.getByRole("button", { name: "暂停搜索" }));
+    await user.click(screen.getByRole("button", { name: "取消搜索" }));
     expect(search.cancel).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000000");
+    act(() => {
+      search.emitProgress({
+        jobId: "00000000-0000-4000-8000-000000000000",
+        progress: { platform: "douyin", phase: "searching", scanned: 3, matched: 2 },
+        done: true,
+        cancelled: true,
+      });
+    });
+    expect(await screen.findByText("搜索已取消，已保留当前结果")).toBeVisible();
   });
 
   it("uses ten-card pages and marks missing metrics explicitly", async () => {
@@ -127,5 +144,78 @@ describe("SearchPage", () => {
     expect(screen.getAllByText("暂无数据").length).toBeGreaterThanOrEqual(4);
     await user.selectOptions(screen.getByLabelText("每页数量"), "20");
     expect(screen.getAllByRole("article")).toHaveLength(11);
+  });
+
+  it("navigates the selected video record and stable key to analysis", async () => {
+    installRadarApi([completeVideo]);
+    const user = userEvent.setup();
+    render(<SearchPage />);
+
+    await user.click(await screen.findByRole("button", { name: "拆解视频" }));
+
+    expect(screen.getByRole("heading", { name: "视频拆解准备" })).toBeVisible();
+    expect(screen.getByText("视频标识 douyin:work-001")).toBeVisible();
+    expect(screen.getByText("拒绝无效加班的三句话")).toBeVisible();
+    expect(screen.getByRole("link", { name: "查看待拆解原视频" })).toHaveAttribute("href", completeVideo.canonicalUrl);
+  });
+
+  it("enters running state before the start IPC promise resolves", async () => {
+    const search = installRadarApi([]);
+    search.start.mockImplementation(() => new Promise(() => undefined));
+    const user = userEvent.setup();
+    render(<SearchPage />);
+    await user.type(screen.getByLabelText("主题或 #话题"), "职场成长");
+
+    await user.click(screen.getByRole("button", { name: "开始搜索" }));
+
+    expect(screen.getByRole("button", { name: "搜索中…" })).toBeDisabled();
+    expect(screen.getByText("正在检查平台登录状态…")).toBeVisible();
+  });
+
+  it("ignores progress events from a different search job", async () => {
+    const search = installRadarApi([]);
+    const user = userEvent.setup();
+    render(<SearchPage />);
+    await user.type(screen.getByLabelText("主题或 #话题"), "职场成长");
+    await user.click(screen.getByRole("button", { name: "开始搜索" }));
+    await screen.findByText("正在检查平台登录状态…");
+    await waitFor(() => expect(search.listResults).toHaveBeenCalledWith({
+      jobId: "00000000-0000-4000-8000-000000000000",
+      limit: 1_000,
+      offset: 0,
+    }));
+
+    act(() => {
+      search.emitProgress({
+        jobId: "10000000-0000-4000-8000-000000000000",
+        progress: { platform: "xiaohongshu", phase: "searching", scanned: 99, matched: 88 },
+        done: false,
+        cancelled: false,
+      });
+    });
+
+    expect(screen.queryByText(/已读取 99 条/)).not.toBeInTheDocument();
+    expect(screen.getByText("正在检查平台登录状态…")).toBeVisible();
+  });
+
+  it("replays matching progress that arrives before start returns the job id", async () => {
+    const search = installRadarApi([]);
+    search.start.mockImplementation(async () => {
+      search.emitProgress({
+        jobId: "00000000-0000-4000-8000-000000000000",
+        progress: { platform: "douyin", phase: "complete", scanned: 12, matched: 10 },
+        done: true,
+        cancelled: false,
+      });
+      return { jobId: "00000000-0000-4000-8000-000000000000" };
+    });
+    const user = userEvent.setup();
+    render(<SearchPage />);
+    await user.type(screen.getByLabelText("主题或 #话题"), "职场成长");
+
+    await user.click(screen.getByRole("button", { name: "开始搜索" }));
+
+    expect(await screen.findByText("抖音：已读取 12 条，找到 10 条")).toBeVisible();
+    expect(screen.getByRole("button", { name: "开始搜索" })).toBeEnabled();
   });
 });

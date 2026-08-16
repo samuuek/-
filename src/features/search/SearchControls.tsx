@@ -51,7 +51,7 @@ export function SearchControls({
           {running ? "搜索中…" : "开始搜索"}
         </button>
         <button className="secondary-button" type="button" onClick={onCancel} disabled={!running}>
-          暂停搜索
+          取消搜索
         </button>
       </div>
 
@@ -65,7 +65,7 @@ export function SearchControls({
         <label><span>最大粉丝数</span><input type="number" min="0" value={filters.maxFollowers ?? ""} onChange={(event) => onFiltersChange({ maxFollowers: nullableNumber(event.target.value) })} /></label>
         <label><span>最小点赞数</span><input type="number" min="0" value={filters.minLikes ?? ""} onChange={(event) => onFiltersChange({ minLikes: nullableNumber(event.target.value) })} /></label>
         <label htmlFor="minimum-ratio"><span>最小赞粉比</span><div className="suffix-input"><input id="minimum-ratio" aria-label="最小赞粉比" type="number" min="0" step="1" value={filters.minLikeFollowerRatio === null ? "" : filters.minLikeFollowerRatio * 100} onChange={(event) => onFiltersChange({ minLikeFollowerRatio: event.target.value === "" ? null : Number(event.target.value) / 100 })} /><span>%</span></div></label>
-        <label><span>发布时间</span><select value={filters.publishedWithinDays ?? ""} onChange={(event) => onFiltersChange({ publishedWithinDays: nullableNumber(event.target.value) })}><option value="1">近 24 小时</option><option value="7">近 7 天</option><option value="30">近 30 天</option><option value="90">近 90 天</option><option value="">不限</option></select></label>
+        <label><span>发布时间</span><select aria-label="发布时间" value={filters.publishedWithinDays ?? ""} onChange={(event) => onFiltersChange({ publishedWithinDays: nullableNumber(event.target.value) })}><option value="1">近 24 小时</option><option value="7">近 7 天</option><option value="30">近 30 天</option><option value="90">近 90 天</option><option value="">不限</option></select></label>
         <label><span>单平台上限</span><input type="number" min="1" max="200" value={filters.perPlatformLimit} onChange={(event) => onFiltersChange({ perPlatformLimit: Number(event.target.value) })} /></label>
       </div>
     </section>

@@ -8,6 +8,15 @@ export interface ListVideosQuery {
   platform?: Platform;
 }
 
+export interface ListSearchJobResultsQuery extends ListVideosQuery {
+  jobId: string;
+}
+
+export interface VideoResultPage {
+  items: VideoRecord[];
+  total: number;
+}
+
 export interface CreateSearchJobInput {
   query: string;
   hashtags: string[];
@@ -51,8 +60,8 @@ interface VideoRow {
 export class VideoRepository {
   constructor(private readonly database: Database.Database) {}
 
-  upsertVideo(record: VideoRecord): void {
-    this.database.transaction(() => {
+  upsertVideo(record: VideoRecord): number {
+    return this.database.transaction(() => {
       const authorId = this.upsertAuthor(record);
       const videoId = this.upsertVideoDetails(record, authorId);
       const likeFollowerRatio = record.likes !== null && record.followers !== null && record.followers > 0
@@ -80,7 +89,82 @@ export class VideoRepository {
         likeFollowerRatio,
         record.capturedAt,
       );
+      return videoId;
     })();
+  }
+
+  recordSearchJobResult(jobId: string, videoId: number, matched: boolean): void {
+    this.database.prepare(`
+      INSERT INTO search_job_results (job_id, video_id, matched, position)
+      VALUES (
+        ?,
+        ?,
+        ?,
+        COALESCE((SELECT MAX(position) + 1 FROM search_job_results WHERE job_id = ?), 0)
+      )
+      ON CONFLICT(job_id, video_id) DO UPDATE SET
+        matched = MAX(search_job_results.matched, excluded.matched)
+    `).run(jobId, videoId, matched ? 1 : 0, jobId);
+  }
+
+  listSearchJobResults(query: ListSearchJobResultsQuery): VideoResultPage {
+    if (!Number.isInteger(query.limit) || query.limit < 1) {
+      throw new Error("limit must be a positive integer");
+    }
+    if (!Number.isInteger(query.offset) || query.offset < 0) {
+      throw new Error("offset must be a non-negative integer");
+    }
+
+    const total = (this.database.prepare(`
+      SELECT COUNT(*) AS count
+      FROM search_job_results
+      WHERE job_id = ? AND matched = 1
+    `).get(query.jobId) as { count: number }).count;
+    const rows = this.database.prepare(`
+      SELECT
+        v.platform,
+        v.platform_video_id,
+        v.canonical_url,
+        a.platform_author_id,
+        a.name AS author_name,
+        a.author_url,
+        v.title,
+        v.body,
+        v.content_type,
+        v.hashtags_json,
+        v.published_at,
+        m.followers,
+        m.likes,
+        m.comments,
+        m.collections,
+        m.shares,
+        m.captured_at
+      FROM search_job_results AS result
+      JOIN videos AS v ON v.id = result.video_id
+      JOIN authors AS a ON a.id = v.author_id
+      JOIN video_metrics AS m ON m.id = (
+        SELECT latest.id
+        FROM video_metrics AS latest
+        WHERE latest.video_id = v.id
+        ORDER BY latest.captured_at DESC, latest.id DESC
+        LIMIT 1
+      )
+      WHERE result.job_id = ? AND result.matched = 1
+      ORDER BY result.position ASC
+      LIMIT ? OFFSET ?
+    `).all(query.jobId, query.limit, query.offset) as VideoRow[];
+
+    return { items: rows.map((row) => this.mapVideoRow(row)), total };
+  }
+
+  findLatestSearchJobId(): string | null {
+    const row = this.database.prepare(`
+      SELECT id
+      FROM search_jobs
+      ORDER BY created_at DESC, rowid DESC
+      LIMIT 1
+    `).get() as { id: string } | undefined;
+    return row?.id ?? null;
   }
 
   listVideos(query: ListVideosQuery): VideoRecord[] {
@@ -128,7 +212,11 @@ export class VideoRepository {
       LIMIT ? OFFSET ?
     `).all(...parameters) as VideoRow[];
 
-    return rows.map((row) => ({
+    return rows.map((row) => this.mapVideoRow(row));
+  }
+
+  private mapVideoRow(row: VideoRow): VideoRecord {
+    return {
       platform: row.platform,
       platformVideoId: row.platform_video_id,
       canonicalUrl: row.canonical_url,
@@ -146,7 +234,7 @@ export class VideoRepository {
       collections: row.collections,
       shares: row.shares,
       capturedAt: row.captured_at,
-    }));
+    };
   }
 
   createSearchJob(input: CreateSearchJobInput): SearchJob {

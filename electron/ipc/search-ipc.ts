@@ -30,6 +30,7 @@ const searchRequestSchema = z.object({
 );
 const cancelRequestSchema = z.string().uuid();
 const listResultsQuerySchema = z.object({
+  jobId: z.string().uuid().optional(),
   limit: z.number().int().min(1).max(1_000),
   offset: z.number().int().nonnegative(),
 }).strict();
@@ -42,7 +43,7 @@ export function parseCancelRequest(value: unknown): string {
   return cancelRequestSchema.parse(value);
 }
 
-export function parseListResultsQuery(value: unknown): { limit: number; offset: number } {
+export function parseListResultsQuery(value: unknown): { jobId?: string; limit: number; offset: number } {
   return listResultsQuerySchema.parse(value);
 }
 
@@ -51,7 +52,8 @@ interface RegisterSearchIpcOptions {
   searchService: SearchService;
   repository: Pick<
     VideoRepository,
-    "createSearchJob" | "updateSearchJobProgress" | "completeSearchJob" | "listVideos"
+    "createSearchJob" | "updateSearchJobProgress" | "completeSearchJob" |
+    "recordSearchJobResult" | "listSearchJobResults" | "findLatestSearchJobId"
   >;
 }
 
@@ -70,16 +72,21 @@ export function registerSearchIpc({ ipcMain, searchService, repository }: Regist
       matched: 0,
     };
 
-    void searchService.run(request, controller.signal, (progress) => {
-      latestProgress = progress;
-      repository.updateSearchJobProgress(job.id, progress);
-      event.sender.send(SEARCH_CHANNELS.progress, {
-        jobId: job.id,
-        progress,
-        done: false,
-        cancelled: false,
-      });
-    }).then((summary) => {
+    void searchService.run(
+      request,
+      controller.signal,
+      (progress) => {
+        latestProgress = progress;
+        repository.updateSearchJobProgress(job.id, progress);
+        event.sender.send(SEARCH_CHANNELS.progress, {
+          jobId: job.id,
+          progress,
+          done: false,
+          cancelled: false,
+        });
+      },
+      (_record, matched, videoId) => repository.recordSearchJobResult(job.id, videoId, matched),
+    ).then((summary) => {
       repository.updateSearchJobProgress(job.id, summary);
       repository.completeSearchJob(job.id, summary.cancelled ? "cancelled" : "completed");
       event.sender.send(SEARCH_CHANNELS.progress, {
@@ -112,10 +119,8 @@ export function registerSearchIpc({ ipcMain, searchService, repository }: Regist
 
   ipcMain.handle(SEARCH_CHANNELS.listResults, (_event, rawQuery: unknown) => {
     const query = parseListResultsQuery(rawQuery);
-    const allItems = repository.listVideos({ limit: 1_000, offset: 0 });
-    return {
-      items: allItems.slice(query.offset, query.offset + query.limit),
-      total: allItems.length,
-    };
+    const jobId = query.jobId ?? repository.findLatestSearchJobId();
+    if (jobId === null) return { items: [], total: 0 };
+    return repository.listSearchJobResults({ jobId, limit: query.limit, offset: query.offset });
   });
 }

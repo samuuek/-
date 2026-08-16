@@ -40,8 +40,8 @@ function mockRecords(platform: Platform, count: number): VideoRecord[] {
 const database = openDatabase(path.join(app.getPath("userData"), "video-inspiration-radar.sqlite"));
 const repository = new VideoRepository(database);
 const connectors = [
-  new MockConnector("douyin", mockRecords("douyin", 12)),
-  new MockConnector("xiaohongshu", mockRecords("xiaohongshu", 12)),
+  new MockConnector("douyin", mockRecords("douyin", 12), "authenticated", 20),
+  new MockConnector("xiaohongshu", mockRecords("xiaohongshu", 12), "authenticated", 20),
 ];
 registerSearchIpc({
   ipcMain,

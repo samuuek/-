@@ -1,6 +1,6 @@
 import type { VideoRepository } from "../../electron/db/video-repository";
 import { matchesSearchFilters } from "../domain/filters";
-import type { Platform } from "../domain/video";
+import type { Platform, VideoRecord } from "../domain/video";
 import type { PlatformConnector, SearchProgress, SearchRequest } from "../connectors/platform-connector";
 
 export interface SearchSummary {
@@ -12,6 +12,7 @@ export interface SearchSummary {
 }
 
 export type SearchProgressListener = (progress: SearchProgress) => void;
+export type SearchRecordListener = (record: VideoRecord, matched: boolean, videoId: number) => void;
 
 function throwIfAborted(signal: AbortSignal): void {
   if (!signal.aborted) {
@@ -38,6 +39,7 @@ export class SearchService {
     request: SearchRequest,
     signal: AbortSignal,
     onProgress?: SearchProgressListener,
+    onRecord?: SearchRecordListener,
   ): Promise<SearchSummary> {
     if (!hasSearchTerm(request)) {
       throw new Error("A query or hashtag is required");
@@ -87,12 +89,14 @@ export class SearchService {
             }
 
             const record = next.value;
-            this.repository.upsertVideo(record);
+            const videoId = this.repository.upsertVideo(record);
             scanned += 1;
             scannedForPlatform += 1;
-            if (matchesSearchFilters(record, request.filters, startedAt)) {
+            const matchedFilters = matchesSearchFilters(record, request.filters, startedAt);
+            if (matchedFilters) {
               matched += 1;
             }
+            onRecord?.(record, matchedFilters, videoId);
             emit(connector.platform, "searching");
           }
         } finally {

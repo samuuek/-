@@ -79,6 +79,17 @@ CREATE TABLE IF NOT EXISTS video_metrics (
 CREATE INDEX IF NOT EXISTS idx_video_metrics_video_captured_at
   ON video_metrics(video_id, captured_at DESC);
 
+CREATE TABLE IF NOT EXISTS search_job_results (
+  job_id TEXT NOT NULL REFERENCES search_jobs(id) ON DELETE CASCADE,
+  video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+  matched INTEGER NOT NULL CHECK(matched IN (0, 1)),
+  position INTEGER NOT NULL,
+  PRIMARY KEY(job_id, video_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_search_job_results_job_match_position
+  ON search_job_results(job_id, matched, position);
+
 CREATE TABLE IF NOT EXISTS analyses (
   id TEXT PRIMARY KEY,
   video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
