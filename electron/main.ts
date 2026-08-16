@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain } from "electron";
+import { app, BrowserWindow, ipcMain, safeStorage } from "electron";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { openDatabase } from "./db/database";
@@ -8,6 +8,9 @@ import { MockConnector } from "../src/connectors/mock-connector";
 import type { Platform, VideoRecord } from "../src/domain/video";
 import { SearchService } from "../src/services/search-service";
 import { configureWindowSecurity, isTrustedApplicationFrame } from "./security/window-security";
+import { CredentialStore } from "./security/credential-store";
+import { SessionManager, launchPlaywrightPersistentContext } from "./browser/session-manager";
+import { registerAccountIpc } from "./ipc/account-ipc";
 
 const useMockConnectors = process.argv.includes("--mock-connectors");
 
@@ -86,6 +89,20 @@ function createWindow() {
 }
 
 void app.whenReady().then(() => {
+  const credentialStore = new CredentialStore({
+    filePath: path.join(app.getPath("userData"), "account-metadata.bin"),
+    safeStorage,
+  });
+  const sessionManager = new SessionManager({
+    userDataDirectory: app.getPath("userData"),
+    credentialStore,
+    launchPersistentContext: launchPlaywrightPersistentContext,
+  });
+  registerAccountIpc({
+    ipcMain,
+    sessionManager,
+    isTrustedSender: (event) => isTrustedApplicationFrame(event, applicationWindow, rendererUrl),
+  });
   createWindow();
 
   app.on("activate", () => {

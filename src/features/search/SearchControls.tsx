@@ -1,4 +1,6 @@
+import { useEffect } from "react";
 import type { SearchFilters } from "../../domain/video";
+import type { PlatformAccountStatuses } from "../../types/radar-api";
 
 interface SearchControlsProps {
   searchText: string;
@@ -8,6 +10,8 @@ interface SearchControlsProps {
   running: boolean;
   onStart(): void;
   onCancel(): void;
+  platformStatuses?: PlatformAccountStatuses;
+  platformStatusesLoaded?: boolean;
 }
 
 function nullableNumber(value: string): number | null {
@@ -22,7 +26,16 @@ export function SearchControls({
   running,
   onStart,
   onCancel,
+  platformStatuses = { douyin: "authenticated", xiaohongshu: "authenticated" },
+  platformStatusesLoaded = true,
 }: SearchControlsProps) {
+  const availablePlatforms = filters.platforms.filter((platform) => platformStatuses[platform] === "authenticated");
+  useEffect(() => {
+    if (platformStatusesLoaded && availablePlatforms.length !== filters.platforms.length) {
+      onFiltersChange({ platforms: availablePlatforms });
+    }
+  }, [availablePlatforms, filters.platforms.length, onFiltersChange, platformStatusesLoaded]);
+
   const togglePlatform = (platform: "douyin" | "xiaohongshu") => {
     const platforms = filters.platforms.includes(platform)
       ? filters.platforms.filter((item) => item !== platform)
@@ -46,7 +59,7 @@ export function SearchControls({
           className="primary-button"
           type="button"
           onClick={onStart}
-          disabled={running || searchText.trim().length === 0 || filters.platforms.length === 0}
+          disabled={running || searchText.trim().length === 0 || availablePlatforms.length === 0}
         >
           {running ? "搜索中…" : "开始搜索"}
         </button>
@@ -57,8 +70,8 @@ export function SearchControls({
 
       <fieldset className="platform-fieldset">
         <legend>搜索平台</legend>
-        <label><input type="checkbox" checked={filters.platforms.includes("douyin")} onChange={() => togglePlatform("douyin")} /> 抖音</label>
-        <label><input type="checkbox" checked={filters.platforms.includes("xiaohongshu")} onChange={() => togglePlatform("xiaohongshu")} /> 小红书</label>
+        <label><input type="checkbox" checked={platformStatuses.douyin === "authenticated" && filters.platforms.includes("douyin")} disabled={platformStatuses.douyin !== "authenticated"} onChange={() => togglePlatform("douyin")} /> 抖音</label>
+        <label><input type="checkbox" checked={platformStatuses.xiaohongshu === "authenticated" && filters.platforms.includes("xiaohongshu")} disabled={platformStatuses.xiaohongshu !== "authenticated"} onChange={() => togglePlatform("xiaohongshu")} /> 小红书</label>
       </fieldset>
 
       <div className="filter-grid">

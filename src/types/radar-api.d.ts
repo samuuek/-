@@ -4,6 +4,10 @@ import type {
   SearchTerminalOutcome,
 } from "../connectors/platform-connector";
 import type { SearchResultRecord } from "../domain/video";
+import type { Platform } from "../domain/video";
+
+export type AccountStatus = "logged-out" | "authenticated" | "expired" | "verification-required";
+export type PlatformAccountStatuses = Record<Platform, AccountStatus>;
 
 export interface ResultPageQuery {
   jobId?: string;
@@ -27,6 +31,11 @@ export type SearchStartResult =
   | { status: "busy"; activeJobId: string };
 
 export interface RadarApi {
+  accounts: {
+    getStatus(platform: Platform): Promise<AccountStatus>;
+    openLogin(platform: Platform): Promise<AccountStatus>;
+    clearSession(platform: Platform): Promise<void>;
+  };
   search: {
     start(request: SearchRequest): Promise<SearchStartResult>;
     cancel(jobId: string): Promise<{ cancelled: boolean }>;

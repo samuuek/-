@@ -1,0 +1,166 @@
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import type { Platform } from "../../src/domain/video";
+import { CredentialStore, UnsafeCredentialValueError } from "../security/credential-store";
+import { SessionManager, type PersistentBrowserContext } from "./session-manager";
+
+function contextStub(): PersistentBrowserContext {
+  return {
+    close: vi.fn(async () => undefined),
+    openLoginPage: vi.fn(async () => undefined),
+  };
+}
+
+function metadataStoreStub() {
+  const statuses = new Map<Platform, "logged-out" | "authenticated" | "expired" | "verification-required">();
+  return {
+    availability: { available: true } as const,
+    load: vi.fn(async (platform: Platform) => {
+      const status = statuses.get(platform);
+      return status === undefined
+        ? null
+        : { platform, profileDirectory: `unused/${platform}`, status, lastVerifiedAt: null };
+    }),
+    save: vi.fn(async (record: { platform: Platform; status: typeof statuses extends Map<Platform, infer T> ? T : never }) => {
+      statuses.set(record.platform, record.status);
+      return { status: "stored" } as const;
+    }),
+    remove: vi.fn(async (platform: Platform) => {
+      statuses.delete(platform);
+    }),
+  };
+}
+
+describe("SessionManager platform isolation", () => {
+  it("reopens an authenticated platform context from its persistent profile", async () => {
+    const store = metadataStoreStub();
+    await store.save({ platform: "douyin", status: "authenticated" });
+    const restoredContext = contextStub();
+    const launchPersistentContext = vi.fn(async () => restoredContext);
+    const manager = new SessionManager({
+      userDataDirectory: path.join("C:", "radar-data"),
+      credentialStore: store,
+      launchPersistentContext,
+    });
+
+    await expect(manager.getContext("douyin")).resolves.toBe(restoredContext);
+    expect(launchPersistentContext).toHaveBeenCalledWith(
+      path.join("C:", "radar-data", "sessions", "douyin"),
+      { headless: false },
+    );
+  });
+
+  it("promotes a verification session after the browser reports authentication", async () => {
+    const store = metadataStoreStub();
+    const context = { ...contextStub(), detectStatus: vi.fn(async () => "authenticated" as const) };
+    const manager = new SessionManager({
+      userDataDirectory: path.join("C:", "radar-data"),
+      credentialStore: store,
+      launchPersistentContext: vi.fn(async () => context),
+      now: () => new Date("2026-08-16T10:00:00.000Z"),
+    });
+    await manager.openLogin("douyin");
+
+    await expect(manager.getStatus("douyin")).resolves.toBe("authenticated");
+    expect(store.save).toHaveBeenLastCalledWith({
+      platform: "douyin",
+      profileDirectory: path.join("C:", "radar-data", "sessions", "douyin"),
+      status: "authenticated",
+      lastVerifiedAt: "2026-08-16T10:00:00.000Z",
+    });
+  });
+
+  it("launches every platform in its own visible persistent profile", async () => {
+    const launched: Array<{ profileDirectory: string; headless: boolean }> = [];
+    const manager = new SessionManager({
+      userDataDirectory: path.join("C:", "radar-data"),
+      credentialStore: metadataStoreStub(),
+      launchPersistentContext: vi.fn(async (profileDirectory, options) => {
+        launched.push({ profileDirectory, headless: options.headless });
+        return contextStub();
+      }),
+    });
+
+    await manager.openLogin("douyin");
+    await manager.openLogin("xiaohongshu");
+
+    expect(launched).toEqual([
+      { profileDirectory: path.join("C:", "radar-data", "sessions", "douyin"), headless: false },
+      { profileDirectory: path.join("C:", "radar-data", "sessions", "xiaohongshu"), headless: false },
+    ]);
+    expect(launched[0]?.profileDirectory).not.toBe(launched[1]?.profileDirectory);
+  });
+
+  it("clearing one platform never closes or deletes the other platform session", async () => {
+    const contexts = new Map<Platform, PersistentBrowserContext>([
+      ["douyin", contextStub()],
+      ["xiaohongshu", contextStub()],
+    ]);
+    const removedDirectories: string[] = [];
+    const manager = new SessionManager({
+      userDataDirectory: path.join("C:", "radar-data"),
+      credentialStore: metadataStoreStub(),
+      launchPersistentContext: vi.fn(async (profileDirectory) => {
+        const platform = path.basename(profileDirectory) as Platform;
+        return contexts.get(platform)!;
+      }),
+      removeProfileDirectory: vi.fn(async (profileDirectory) => {
+        removedDirectories.push(profileDirectory);
+      }),
+    });
+    await manager.openLogin("douyin");
+    await manager.openLogin("xiaohongshu");
+
+    await manager.clearSession("douyin");
+
+    expect(contexts.get("douyin")?.close).toHaveBeenCalledOnce();
+    expect(contexts.get("xiaohongshu")?.close).not.toHaveBeenCalled();
+    expect(removedDirectories).toEqual([path.join("C:", "radar-data", "sessions", "douyin")]);
+    expect(await manager.getContext("douyin")).toBeNull();
+    expect(await manager.getContext("xiaohongshu")).toBe(contexts.get("xiaohongshu"));
+  });
+});
+
+describe("CredentialStore secret rejection", () => {
+  const safeStorage = {
+    isEncryptionAvailable: () => true,
+    encryptString: (value: string) => Buffer.from(value, "utf8"),
+    decryptString: (value: Buffer) => value.toString("utf8"),
+  };
+
+  it.each([
+    { password: "not-allowed" },
+    { smsCode: "123456" },
+    { cookie: "sessionid=raw-cookie-value; Path=/" },
+  ])("rejects credential-like metadata %#", async (unsafeValue) => {
+    const store = new CredentialStore({
+      filePath: path.join("C:", "radar-data", "account-metadata.bin"),
+      safeStorage,
+      readFile: vi.fn(async () => Buffer.from("{}")),
+      writeFile: vi.fn(async () => undefined),
+      removeFile: vi.fn(async () => undefined),
+    });
+
+    await expect(store.save(unsafeValue as never)).rejects.toBeInstanceOf(UnsafeCredentialValueError);
+  });
+
+  it("reports protected storage as unavailable without writing plaintext", async () => {
+    const writeFile = vi.fn(async () => undefined);
+    const store = new CredentialStore({
+      filePath: path.join("C:", "radar-data", "account-metadata.bin"),
+      safeStorage: { ...safeStorage, isEncryptionAvailable: () => false },
+      readFile: vi.fn(async () => Buffer.from("{}")),
+      writeFile,
+      removeFile: vi.fn(async () => undefined),
+    });
+
+    expect(store.availability).toEqual({ available: false, reason: "safe-storage-unavailable" });
+    await expect(store.save({
+      platform: "douyin",
+      profileDirectory: path.join("C:", "radar-data", "sessions", "douyin"),
+      status: "logged-out",
+      lastVerifiedAt: null,
+    })).resolves.toEqual({ status: "unavailable", reason: "safe-storage-unavailable" });
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+});

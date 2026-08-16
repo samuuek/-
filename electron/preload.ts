@@ -8,7 +8,18 @@ const SEARCH_CHANNELS = {
   progress: "radar:search:progress",
 } as const;
 
+const ACCOUNT_CHANNELS = {
+  getStatus: "radar:account:get-status",
+  openLogin: "radar:account:open-login",
+  clearSession: "radar:account:clear-session",
+} as const;
+
 const radarApi: RadarApi = {
+  accounts: {
+    getStatus: (platform) => ipcRenderer.invoke(ACCOUNT_CHANNELS.getStatus, platform),
+    openLogin: (platform) => ipcRenderer.invoke(ACCOUNT_CHANNELS.openLogin, platform),
+    clearSession: (platform) => ipcRenderer.invoke(ACCOUNT_CHANNELS.clearSession, platform),
+  },
   search: {
     start: (request) => ipcRenderer.invoke(SEARCH_CHANNELS.start, request),
     cancel: (jobId) => ipcRenderer.invoke(SEARCH_CHANNELS.cancel, jobId),

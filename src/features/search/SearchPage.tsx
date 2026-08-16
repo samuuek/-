@@ -3,10 +3,20 @@ import { videoStableKey, type VideoRecord } from "../../domain/video";
 import { ResultList } from "./ResultList";
 import { SearchControls } from "./SearchControls";
 import { useSearchStore, type ResultSort } from "./search-store";
+import { usePlatformAccountStatuses } from "../settings/PlatformAccounts";
 
 export function SearchPage() {
   const store = useSearchStore();
   const [analysisTarget, setAnalysisTarget] = useState<VideoRecord | null>(null);
+  const accountState = usePlatformAccountStatuses();
+  const platformStatuses = accountState.statuses;
+  const statusLabel = (status: typeof platformStatuses.douyin) => status === "authenticated"
+    ? "已登录"
+    : status === "expired"
+      ? "登录已失效"
+      : status === "verification-required"
+        ? "等待验证"
+        : "未登录";
 
   if (analysisTarget !== null) {
     return (
@@ -32,8 +42,8 @@ export function SearchPage() {
           <p>在已登录的平台中搜索公开可见内容，筛出真正值得研究的视频。</p>
         </div>
         <div className="login-status" aria-label="平台登录状态">
-          <span><i />抖音 已登录</span>
-          <span><i />小红书 已登录</span>
+          <span><i />抖音 {statusLabel(platformStatuses.douyin)}</span>
+          <span><i />小红书 {statusLabel(platformStatuses.xiaohongshu)}</span>
         </div>
       </header>
 
@@ -45,6 +55,8 @@ export function SearchPage() {
         running={store.running}
         onStart={() => void store.start()}
         onCancel={() => void store.cancel()}
+        platformStatuses={platformStatuses}
+        platformStatusesLoaded={accountState.loaded}
       />
 
       <div className="progress-strip" role="status">{store.progressText}</div>
