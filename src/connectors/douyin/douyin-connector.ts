@@ -148,15 +148,32 @@ function isOfficialDouyinHttps(url: string): boolean {
   }
 }
 
-async function readPageState(page: Page, signal: AbortSignal): Promise<PageState> {
+interface PageAssessment {
+  state: PageState;
+  transientUnsupported: boolean;
+}
+
+function hasExplicitUnsupportedMarker(title: string, text: string): boolean {
+  return /暂不支持|页面(?:不存在|已升级)|unsupported page|page not supported/i.test(`${title}\n${text}`);
+}
+
+async function readPageAssessment(page: Page, signal: AbortSignal): Promise<PageAssessment> {
   throwIfAborted(signal);
-  if (!isOfficialDouyinHttps(page.url())) return "unsupported";
+  if (!isOfficialDouyinHttps(page.url())) return { state: "unsupported", transientUnsupported: false };
   const [title, text] = await Promise.all([
     awaitAbortable(() => page.title(), signal),
     awaitAbortable(() => page.locator("body").innerText(), signal),
   ]);
   throwIfAborted(signal);
-  return detectPageState({ url: page.url(), title, text });
+  const state = detectPageState({ url: page.url(), title, text });
+  return {
+    state,
+    transientUnsupported: state === "unsupported" && !hasExplicitUnsupportedMarker(title, text),
+  };
+}
+
+async function readPageState(page: Page, signal: AbortSignal): Promise<PageState> {
+  return (await readPageAssessment(page, signal)).state;
 }
 
 export class DouyinConnector implements PlatformConnector {
@@ -206,26 +223,37 @@ export class DouyinConnector implements PlatformConnector {
         },
         signal,
       );
-      const state = await readPageState(page, signal);
-      if (state === "empty") return;
-      if (state !== "content") throw pauseForPageState(state);
-
+      let initialAssessment = await readPageAssessment(page, signal);
+      if (initialAssessment.state === "empty") return;
+      if (initialAssessment.state !== "content" && !initialAssessment.transientUnsupported) {
+        throw pauseForPageState(initialAssessment.state);
+      }
       const cards = page.locator(DOUYIN_CARD_SELECTOR);
       const seen = new Set<string>();
       let yielded = 0;
-      let pending = await this.collectNewRecords(cards, seen, limit, signal);
-      for (let attempt = 0; pending.length === 0 && attempt < this.initialPollAttempts; attempt += 1) {
+      let pending: VideoRecord[] = [];
+      let initialPolls = 0;
+      for (;;) {
+        if (initialAssessment.state === "empty") return;
+        if (initialAssessment.state !== "content" && !initialAssessment.transientUnsupported) {
+          throw pauseForPageState(initialAssessment.state);
+        }
+        if (initialAssessment.state === "content") {
+          pending = await this.collectNewRecords(cards, seen, limit, signal);
+          if (pending.length > 0) break;
+        }
+        if (initialPolls >= this.initialPollAttempts) {
+          if (initialAssessment.state === "unsupported") {
+            throw new ConnectorPauseError("unsupported-page");
+          }
+          const diagnostic = await awaitAbortable(() => cards.count(), signal) === 0
+            ? "douyin-search-card-selector-missing"
+            : "douyin-search-no-valid-card";
+          throw new DouyinSelectorDriftError(diagnostic);
+        }
         await awaitAbortable(() => this.pollForProgress(signal), signal);
-        const nextState = await readPageState(page, signal);
-        if (nextState === "empty") return;
-        if (nextState !== "content") throw pauseForPageState(nextState);
-        pending = await this.collectNewRecords(cards, seen, limit, signal);
-      }
-      if (pending.length === 0) {
-        const diagnostic = await awaitAbortable(() => cards.count(), signal) === 0
-          ? "douyin-search-card-selector-missing"
-          : "douyin-search-no-valid-card";
-        throw new DouyinSelectorDriftError(diagnostic);
+        initialPolls += 1;
+        initialAssessment = await readPageAssessment(page, signal);
       }
 
       for (const record of pending) {

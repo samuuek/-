@@ -297,6 +297,125 @@ describe("DouyinConnector", () => {
     expect(polls).toBe(1);
   });
 
+  it.each([1, 2])("waits for an official empty SPA shell to render content on poll %i", async (renderPoll) => {
+    const cards: Element[] = [];
+    const [first] = fixtureCards();
+    let title = "";
+    let text = "";
+    let polls = 0;
+    const page = fakePage({ cards, title: () => title, text: () => text });
+    const { connector } = harness(page, new BrowserPolicy({ random: () => 0 }), {
+      initialPollAttempts: 2,
+      pollForProgress: async () => {
+        polls += 1;
+        if (polls === renderPoll) {
+          title = "咖啡 搜索结果";
+          text = "咖啡 搜索 视频 作者 点赞 评论";
+          cards.push(first!);
+        }
+      },
+    });
+
+    await expect(collect(connector, {
+      ...request,
+      filters: { ...request.filters, perPlatformLimit: 1 },
+    })).resolves.toMatchObject([{ platformVideoId: "7345678901234567890" }]);
+    expect(polls).toBe(renderPoll);
+  });
+
+  it("prioritizes verification when an official empty SPA shell changes during initial polling", async () => {
+    let title = "";
+    let text = "";
+    let polls = 0;
+    const page = fakePage({ cards: [], title: () => title, text: () => text });
+    const { connector } = harness(page, new BrowserPolicy({ random: () => 0 }), {
+      initialPollAttempts: 2,
+      pollForProgress: async () => {
+        polls += 1;
+        title = "安全验证";
+        text = "请完成验证";
+      },
+    });
+
+    await expect(collect(connector)).rejects.toMatchObject({
+      name: "ConnectorPauseError",
+      reason: "verification-required",
+    });
+    expect(polls).toBe(1);
+  });
+
+  it("pauses an explicitly unsupported official page without polling", async () => {
+    let polls = 0;
+    const page = fakePage({ title: "页面不存在", text: "当前页面暂不支持" });
+    const { connector } = harness(page, new BrowserPolicy({ random: () => 0 }), {
+      initialPollAttempts: 2,
+      pollForProgress: async () => {
+        polls += 1;
+      },
+    });
+
+    await expect(collect(connector)).rejects.toMatchObject({
+      name: "ConnectorPauseError",
+      reason: "unsupported-page",
+    });
+    expect(polls).toBe(0);
+  });
+
+  it("pauses an official empty SPA shell after the bounded initial window", async () => {
+    let polls = 0;
+    const page = fakePage({ cards: [], title: "", text: "" });
+    const { connector } = harness(page, new BrowserPolicy({ random: () => 0 }), {
+      initialPollAttempts: 2,
+      pollForProgress: async () => {
+        polls += 1;
+      },
+    });
+
+    await expect(collect(connector)).rejects.toMatchObject({
+      name: "ConnectorPauseError",
+      reason: "unsupported-page",
+    });
+    expect(polls).toBe(2);
+  });
+
+  it("aborts immediately while an official empty SPA shell is waiting for its next poll", async () => {
+    const controller = new AbortController();
+    const pendingPoll = deferred<void>();
+    const pollStarted = deferred<void>();
+    let polls = 0;
+    const page = fakePage({ cards: [], title: "", text: "" });
+    const { connector } = harness(page, new BrowserPolicy({ random: () => 0 }), {
+      initialPollAttempts: 2,
+      pollForProgress: async () => {
+        polls += 1;
+        pollStarted.resolve(undefined);
+        return pendingPoll.promise;
+      },
+    });
+    let observedFailure: unknown;
+    const completion = collect(connector, request, controller.signal).then(
+      () => undefined,
+      (error: unknown) => {
+        observedFailure = error;
+      },
+    );
+    const phase = await Promise.race([
+      pollStarted.promise.then(() => "polling" as const),
+      completion.then(() => "settled-before-poll" as const),
+    ]);
+
+    controller.abort();
+    await flushMicrotasks();
+    const failureAtAbort = observedFailure;
+    if (polls > 0) pendingPoll.reject(new Error("late initial poll failure"));
+    await completion;
+
+    expect(phase).toBe("polling");
+    expect(failureAtAbort).toMatchObject({ name: "AbortError" });
+    expect(polls).toBe(1);
+    expect(page.close).toHaveBeenCalledOnce();
+  });
+
   it("hard-caps configured initial progress polls when no cards ever appear", async () => {
     let polls = 0;
     const page = fakePage({ cards: [] });
