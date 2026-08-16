@@ -5,6 +5,12 @@ import {
 } from "../../../electron/browser/browser-policy";
 import type { SessionManager } from "../../../electron/browser/session-manager";
 import {
+  awaitConnectorAbortable as awaitAbortable,
+  closeConnectorPage,
+  openConnectorPage,
+  throwIfConnectorAborted as throwIfAborted,
+} from "../shared/page-lifecycle";
+import {
   detectPageState,
   hasExplicitUnsupportedPageSignal,
   type PageState,
@@ -57,36 +63,6 @@ function abortError(): Error {
   const error = new Error("Douyin search aborted");
   error.name = "AbortError";
   return error;
-}
-
-function throwIfAborted(signal: AbortSignal): void {
-  if (signal.aborted) throw abortError();
-}
-
-function awaitAbortable<T>(operation: () => PromiseLike<T>, signal: AbortSignal): Promise<T> {
-  throwIfAborted(signal);
-  return new Promise<T>((resolve, reject) => {
-    let completed = false;
-    const complete = (settle: () => void) => {
-      if (completed) return;
-      completed = true;
-      signal.removeEventListener("abort", onAbort);
-      settle();
-    };
-    const onAbort = () => complete(() => reject(abortError()));
-    signal.addEventListener("abort", onAbort, { once: true });
-    let pending: PromiseLike<T>;
-    try {
-      pending = operation();
-    } catch (error) {
-      complete(() => reject(error));
-      return;
-    }
-    void Promise.resolve(pending).then(
-      (value) => complete(() => resolve(value)),
-      (error: unknown) => complete(() => reject(error)),
-    );
-  });
 }
 
 function boundedPollAttempts(value: number | undefined, fallback: number): number {
@@ -195,7 +171,7 @@ export class DouyinConnector implements PlatformConnector {
 
   async checkLogin(signal: AbortSignal): Promise<"authenticated" | "expired"> {
     throwIfAborted(signal);
-    const status = await this.options.sessionManager.getStatus("douyin");
+    const status = await awaitAbortable(() => this.options.sessionManager.getStatus("douyin"), signal);
     throwIfAborted(signal);
     return status === "authenticated" ? "authenticated" : "expired";
   }
@@ -208,18 +184,19 @@ export class DouyinConnector implements PlatformConnector {
     }
     if (limit === 0) return;
 
-    const context = await this.options.sessionManager.getContext("douyin");
+    const context = await awaitAbortable(() => this.options.sessionManager.getContext("douyin"), signal);
     throwIfAborted(signal);
     if (context === null) throw new ConnectorPauseError("login-expired");
     if (context.newPage === undefined) throw new ConnectorPauseError("unsupported-page");
 
-    const page = await context.newPage();
+    let page: Page | null = null;
     let searchFailed = false;
     try {
+      page = await openConnectorPage(() => context.newPage!(), signal);
       throwIfAborted(signal);
       await this.options.browserPolicy.navigateWithRetry(
         async () => {
-          await page.goto(searchUrl(request), { waitUntil: "domcontentloaded" });
+          await page!.goto(searchUrl(request), { waitUntil: "domcontentloaded" });
         },
         signal,
       );
@@ -272,7 +249,7 @@ export class DouyinConnector implements PlatformConnector {
         await this.options.browserPolicy.waitBeforeNext(signal);
         throwIfAborted(signal);
         await awaitAbortable(
-          () => page.evaluate(() => window.scrollBy({ top: window.innerHeight, behavior: "smooth" })),
+          () => page!.evaluate(() => window.scrollBy({ top: window.innerHeight, behavior: "smooth" })),
           signal,
         );
         scrollAdvances += 1;
@@ -307,7 +284,7 @@ export class DouyinConnector implements PlatformConnector {
       throw error;
     } finally {
       try {
-        await page.close();
+        if (page !== null) await closeConnectorPage(page);
       } catch (closeError) {
         if (!searchFailed) throw closeError;
       }

@@ -157,6 +157,27 @@ describe("DouyinConnector", () => {
     await expect(connector.checkLogin(new AbortController().signal)).resolves.toBe(expected);
   });
 
+  it("aborts immediately while session status is pending and handles its late rejection", async () => {
+    const controller = new AbortController();
+    const pendingStatus = deferred<AccountStatus>();
+    const { connector, sessionManager } = harness();
+    sessionManager.getStatus.mockImplementationOnce(() => pendingStatus.promise);
+    let observedFailure: unknown;
+    const completion = connector.checkLogin(controller.signal).then(
+      () => undefined,
+      (error: unknown) => { observedFailure = error; },
+    );
+    await flushMicrotasks();
+
+    controller.abort();
+    await flushMicrotasks();
+    const failureAtAbort = observedFailure;
+    pendingStatus.reject(new Error("late status failure"));
+    await completion;
+
+    expect(failureAtAbort).toMatchObject({ name: "AbortError" });
+  });
+
   it("uses the authenticated session page, encodes topic and hashtag input, preserves visible order, and enforces the cap", async () => {
     const { connector, context, contextClose, page } = harness();
 
@@ -199,6 +220,48 @@ describe("DouyinConnector", () => {
       reason: "verification-required",
     });
     expect(page.close).toHaveBeenCalledOnce();
+  });
+
+  it("does not let a stuck close delay a primary pause beyond the cleanup timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const closeGate = deferred<undefined>();
+      const page = fakePage({ title: "安全验证", text: "请完成验证" });
+      page.close.mockImplementationOnce(() => closeGate.promise);
+      const { connector } = harness(page);
+      let observedFailure: unknown;
+      const completion = collect(connector).then(
+        () => undefined,
+        (error: unknown) => { observedFailure = error; },
+      );
+      await flushMicrotasks(30);
+      expect(page.close).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      await flushMicrotasks();
+      const failureAtTimeout = observedFailure;
+      closeGate.resolve(undefined);
+      await completion;
+
+      expect(failureAtTimeout).toMatchObject({
+        name: "ConnectorPauseError",
+        reason: "verification-required",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports a fixed cleanup failure after otherwise normal completion", async () => {
+    const page = fakePage({ text: "暂无搜索结果" });
+    page.close.mockRejectedValueOnce(new Error("private close detail"));
+    const { connector } = harness(page);
+
+    await expect(collect(connector)).rejects.toMatchObject({
+      name: "ConnectorPageCleanupError",
+      code: "page-close-failed",
+      message: "page-close-failed",
+    });
   });
 
   it("treats a supported empty-result page as normal completion", async () => {
@@ -726,7 +789,7 @@ describe("DouyinConnector", () => {
         observedFailure = error;
       },
     );
-    await flushMicrotasks();
+    await vi.waitFor(() => expect(page.title).toHaveBeenCalledOnce());
 
     controller.abort();
     await flushMicrotasks();
@@ -738,6 +801,51 @@ describe("DouyinConnector", () => {
     expect(page.close).toHaveBeenCalledOnce();
     expect(contextClose).not.toHaveBeenCalled();
     expect(removeEventListener).toHaveBeenCalledWith("abort", expect.any(Function));
+  });
+
+  it("aborts pending context lookup immediately and handles its late rejection", async () => {
+    const controller = new AbortController();
+    const pendingContext = deferred<PersistentBrowserContext | null>();
+    const { connector, sessionManager } = harness();
+    sessionManager.getContext.mockImplementationOnce(() => pendingContext.promise);
+    let observedFailure: unknown;
+    const completion = collect(connector, request, controller.signal).then(
+      () => undefined,
+      (error: unknown) => { observedFailure = error; },
+    );
+    await flushMicrotasks();
+
+    controller.abort();
+    await flushMicrotasks();
+    const failureAtAbort = observedFailure;
+    pendingContext.reject(new Error("late context failure"));
+    await completion;
+
+    expect(failureAtAbort).toMatchObject({ name: "AbortError" });
+  });
+
+  it("aborts pending newPage immediately and closes a page that arrives late", async () => {
+    const controller = new AbortController();
+    const pendingPage = deferred<Page>();
+    const latePage = fakePage();
+    const { connector, context } = harness();
+    context.newPage.mockImplementationOnce(() => pendingPage.promise);
+    let observedFailure: unknown;
+    const completion = collect(connector, request, controller.signal).then(
+      () => undefined,
+      (error: unknown) => { observedFailure = error; },
+    );
+    await flushMicrotasks();
+
+    controller.abort();
+    await flushMicrotasks();
+    const failureAtAbort = observedFailure;
+    pendingPage.resolve(latePage as unknown as Page);
+    await completion;
+    await flushMicrotasks();
+
+    expect(failureAtAbort).toMatchObject({ name: "AbortError" });
+    expect(latePage.close).toHaveBeenCalledOnce();
   });
 
   it("reports expired login when no authenticated context is available", async () => {

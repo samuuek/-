@@ -51,6 +51,15 @@ function cardWithNoteId(card: Element, noteId: string): Element {
   return clone;
 }
 
+function skeletonVideoCard(): Element {
+  const [first] = fixtureCards();
+  const skeleton = first!.cloneNode(true) as Element;
+  skeleton.querySelector('[data-field="note-link"]')?.remove();
+  skeleton.querySelector('[data-field="author"]')?.remove();
+  skeleton.querySelector('[data-field="title"]')?.remove();
+  return skeleton;
+}
+
 interface FakePageOptions {
   url?: string | (() => string);
   title?: string | (() => string | Promise<string>);
@@ -161,6 +170,27 @@ describe("XiaohongshuConnector", () => {
     await expect(connector.checkLogin(new AbortController().signal)).resolves.toBe(expected);
   });
 
+  it("aborts immediately while session status is pending and handles its late rejection", async () => {
+    const controller = new AbortController();
+    const pendingStatus = deferred<AccountStatus>();
+    const { connector, sessionManager } = harness();
+    sessionManager.getStatus.mockImplementationOnce(() => pendingStatus.promise);
+    let observedFailure: unknown;
+    const completion = connector.checkLogin(controller.signal).then(
+      () => undefined,
+      (error: unknown) => { observedFailure = error; },
+    );
+    await flushMicrotasks();
+
+    controller.abort();
+    await flushMicrotasks();
+    const failureAtAbort = observedFailure;
+    pendingStatus.reject(new Error("late status failure"));
+    await completion;
+
+    expect(failureAtAbort).toMatchObject({ name: "AbortError" });
+  });
+
   it("uses an official encoded search URL, preserves visible video order, and closes only its page", async () => {
     const { connector, context, contextClose, page } = harness();
 
@@ -200,6 +230,7 @@ describe("XiaohongshuConnector", () => {
     text.setAttribute("data-content-type", "text");
     text.querySelector("video")?.remove();
     const unknown = cardWithNoteId(evidenceVideo!, "64f1234567890abcdeffedc4");
+    unknown.removeAttribute("data-content-type");
     unknown.querySelector("video")?.remove();
     const { connector } = harness(fakePage({ cards: [image!, text, unknown, video!, evidenceVideo!] }));
 
@@ -248,6 +279,77 @@ describe("XiaohongshuConnector", () => {
     });
   });
 
+  it("does not let a stuck close delay a primary pause beyond the cleanup timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const closeGate = deferred<undefined>();
+      const page = fakePage({ title: "安全验证", text: "请完成验证" });
+      page.close.mockImplementationOnce(() => closeGate.promise);
+      const { connector } = harness(page);
+      let observedFailure: unknown;
+      const completion = collect(connector).then(
+        () => undefined,
+        (error: unknown) => { observedFailure = error; },
+      );
+      await flushMicrotasks(30);
+      expect(page.close).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      await flushMicrotasks();
+      const failureAtTimeout = observedFailure;
+      closeGate.resolve(undefined);
+      await completion;
+
+      expect(failureAtTimeout).toMatchObject({
+        name: "ConnectorPauseError",
+        reason: "verification-required",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports a fixed cleanup timeout after otherwise normal completion", async () => {
+    vi.useFakeTimers();
+    try {
+      const closeGate = deferred<undefined>();
+      const page = fakePage({ text: "暂无搜索结果" });
+      page.close.mockImplementationOnce(() => closeGate.promise);
+      const { connector } = harness(page);
+      let observedFailure: unknown;
+      const completion = collect(connector).then(
+        () => undefined,
+        (error: unknown) => { observedFailure = error; },
+      );
+      await flushMicrotasks();
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      await flushMicrotasks();
+      const failureAtTimeout = observedFailure;
+      closeGate.resolve(undefined);
+      await completion;
+
+      expect(failureAtTimeout).toMatchObject({
+        name: "ConnectorPageCleanupError",
+        code: "page-close-timeout",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports a fixed cleanup failure after otherwise normal completion", async () => {
+    const page = fakePage({ text: "暂无搜索结果" });
+    page.close.mockRejectedValueOnce(new Error("private close detail"));
+    const { connector } = harness(page);
+
+    await expect(collect(connector)).rejects.toMatchObject({
+      name: "ConnectorPageCleanupError",
+      code: "page-close-failed",
+      message: "page-close-failed",
+    });
+  });
+
   it("treats a supported empty-result page as normal completion", async () => {
     const page = fakePage({ text: "暂无搜索结果" });
     const { connector } = harness(page);
@@ -287,17 +389,22 @@ describe("XiaohongshuConnector", () => {
     expect(String(error)).not.toContain("咖啡");
   });
 
-  it("maps malformed video card structure to a fixed typed pause", async () => {
+  it("waits the bounded initial budget before mapping a malformed video card to no valid card", async () => {
     const [first] = fixtureCards();
     const invalid = first!.cloneNode(true) as Element;
     invalid.querySelector('[data-field="note-link"]')?.setAttribute("href", "https://example.com/explore/123");
-    const { connector } = harness(fakePage({ cards: [invalid] }));
+    let polls = 0;
+    const { connector } = harness(fakePage({ cards: [invalid] }), new BrowserPolicy({ random: () => 0 }), {
+      initialPollAttempts: 2,
+      pollForProgress: async () => { polls += 1; },
+    });
 
     await expect(collect(connector)).rejects.toMatchObject({
       name: "ConnectorPauseError",
       reason: "unsupported-page",
-      diagnostic: "xiaohongshu-search-card-invalid",
+      diagnostic: "xiaohongshu-search-no-valid-card",
     });
+    expect(polls).toBe(2);
   });
 
   it("waits through BrowserPolicy before advancing for additional cards", async () => {
@@ -336,6 +443,67 @@ describe("XiaohongshuConnector", () => {
       filters: { ...request.filters, perPlatformLimit: 1 },
     })).resolves.toMatchObject([{ platformVideoId: "64f1234567890abcdeffedc1" }]);
     expect(polls).toBe(1);
+  });
+
+  it("uses the bounded initial budget while a skeleton card hydrates into a valid video", async () => {
+    const [first] = fixtureCards();
+    const cards = [skeletonVideoCard()];
+    let polls = 0;
+    const { connector } = harness(fakePage({ cards }), new BrowserPolicy({ random: () => 0 }), {
+      initialPollAttempts: 2,
+      pollForProgress: async () => {
+        polls += 1;
+        cards[0] = first!;
+      },
+    });
+
+    await expect(collect(connector, {
+      ...request,
+      filters: { ...request.filters, perPlatformLimit: 1 },
+    })).resolves.toMatchObject([{ platformVideoId: "64f1234567890abcdeffedc1" }]);
+    expect(polls).toBe(1);
+  });
+
+  it("skips a skeleton and yields a later valid video from the same visible batch", async () => {
+    const [first] = fixtureCards();
+    const { connector } = harness(fakePage({ cards: [skeletonVideoCard(), first!] }));
+
+    await expect(collect(connector, {
+      ...request,
+      filters: { ...request.filters, perPlatformLimit: 1 },
+    })).resolves.toMatchObject([{ platformVideoId: "64f1234567890abcdeffedc1" }]);
+  });
+
+  it("waits the bounded initial budget before diagnosing a permanent skeleton as no valid card", async () => {
+    let polls = 0;
+    const { connector } = harness(fakePage({ cards: [skeletonVideoCard()] }), new BrowserPolicy({ random: () => 0 }), {
+      initialPollAttempts: 2,
+      pollForProgress: async () => { polls += 1; },
+    });
+
+    await expect(collect(connector)).rejects.toMatchObject({
+      reason: "unsupported-page",
+      diagnostic: "xiaohongshu-search-no-valid-card",
+    });
+    expect(polls).toBe(2);
+  });
+
+  it("retains the invalid-card observation when a virtualized skeleton disappears", async () => {
+    const cards = [skeletonVideoCard()];
+    let polls = 0;
+    const { connector } = harness(fakePage({ cards }), new BrowserPolicy({ random: () => 0 }), {
+      initialPollAttempts: 2,
+      pollForProgress: async () => {
+        polls += 1;
+        cards.splice(0, cards.length);
+      },
+    });
+
+    await expect(collect(connector)).rejects.toMatchObject({
+      reason: "unsupported-page",
+      diagnostic: "xiaohongshu-search-no-valid-card",
+    });
+    expect(polls).toBe(2);
   });
 
   it.each([1, 2])("hydrates an official empty SPA shell on poll %i", async (renderPoll) => {
@@ -487,6 +655,25 @@ describe("XiaohongshuConnector", () => {
     expect(page._scrollCount()).toBe(2);
   });
 
+  it("treats a post-advance skeleton as bounded no-unique progress", async () => {
+    const [first] = fixtureCards();
+    const page = fakePage({ cards: [first!, skeletonVideoCard()], initialCardCount: 1 });
+    const policy = new BrowserPolicy({ random: () => 0 });
+    vi.spyOn(policy, "waitBeforeNext").mockResolvedValue(1_800);
+    const { connector } = harness(page, policy, {
+      postAdvancePollAttempts: 1,
+      pollForProgress: async () => undefined,
+    });
+
+    const records = await collect(connector, {
+      ...request,
+      filters: { ...request.filters, perPlatformLimit: 2 },
+    });
+
+    expect(records.map((record) => record.platformVideoId)).toEqual(["64f1234567890abcdeffedc1"]);
+    expect(page._scrollCount()).toBe(2);
+  });
+
   it("applies a hard advance cap even while unique videos keep appearing", async () => {
     const [first] = fixtureCards();
     const cards = [first!];
@@ -549,6 +736,20 @@ describe("XiaohongshuConnector", () => {
     expect(contextClose).not.toHaveBeenCalled();
   });
 
+  it("preserves abort when temporary-page cleanup also fails", async () => {
+    const controller = new AbortController();
+    const page = fakePage();
+    page.close.mockRejectedValueOnce(new Error("private close detail"));
+    const { connector } = harness(page);
+    const iterator = connector.search(request, controller.signal)[Symbol.asyncIterator]();
+    await iterator.next();
+
+    controller.abort();
+
+    await expect(iterator.next()).rejects.toMatchObject({ name: "AbortError" });
+    expect(page.close).toHaveBeenCalledOnce();
+  });
+
   it("rejects immediately during a deferred DOM read and handles the late rejection", async () => {
     const title = deferred<string>();
     const controller = new AbortController();
@@ -559,7 +760,7 @@ describe("XiaohongshuConnector", () => {
       () => undefined,
       (error: unknown) => { observedFailure = error; },
     );
-    await flushMicrotasks();
+    await vi.waitFor(() => expect(page.title).toHaveBeenCalledOnce());
 
     controller.abort();
     await flushMicrotasks();
@@ -570,6 +771,51 @@ describe("XiaohongshuConnector", () => {
     expect(failureAtAbort).toMatchObject({ name: "AbortError" });
     expect(page.close).toHaveBeenCalledOnce();
     expect(contextClose).not.toHaveBeenCalled();
+  });
+
+  it("aborts pending context lookup immediately and handles its late rejection", async () => {
+    const controller = new AbortController();
+    const pendingContext = deferred<PersistentBrowserContext | null>();
+    const { connector, sessionManager } = harness();
+    sessionManager.getContext.mockImplementationOnce(() => pendingContext.promise);
+    let observedFailure: unknown;
+    const completion = collect(connector, request, controller.signal).then(
+      () => undefined,
+      (error: unknown) => { observedFailure = error; },
+    );
+    await flushMicrotasks();
+
+    controller.abort();
+    await flushMicrotasks();
+    const failureAtAbort = observedFailure;
+    pendingContext.reject(new Error("late context failure"));
+    await completion;
+
+    expect(failureAtAbort).toMatchObject({ name: "AbortError" });
+  });
+
+  it("aborts pending newPage immediately and closes a page that arrives late", async () => {
+    const controller = new AbortController();
+    const pendingPage = deferred<Page>();
+    const latePage = fakePage();
+    const { connector, context } = harness();
+    context.newPage.mockImplementationOnce(() => pendingPage.promise);
+    let observedFailure: unknown;
+    const completion = collect(connector, request, controller.signal).then(
+      () => undefined,
+      (error: unknown) => { observedFailure = error; },
+    );
+    await flushMicrotasks();
+
+    controller.abort();
+    await flushMicrotasks();
+    const failureAtAbort = observedFailure;
+    pendingPage.resolve(latePage as unknown as Page);
+    await completion;
+    await flushMicrotasks();
+
+    expect(failureAtAbort).toMatchObject({ name: "AbortError" });
+    expect(latePage.close).toHaveBeenCalledOnce();
   });
 
   it("aborts an in-flight hydration poll and ignores its late rejection", async () => {

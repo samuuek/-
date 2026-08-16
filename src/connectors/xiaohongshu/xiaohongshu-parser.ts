@@ -185,9 +185,41 @@ export function snapshotXiaohongshuSearchCard(element: Element): XiaohongshuCard
     '[data-testid*="play"]',
     '[aria-label*="播放"]',
   ].join(","))].some((node) => {
-    if (node.hasAttribute("hidden") || node.getAttribute("aria-hidden") === "true") return false;
-    const style = node.ownerDocument.defaultView?.getComputedStyle(node);
-    return style?.display !== "none" && style?.visibility !== "hidden" && style?.opacity !== "0";
+    for (let current: Element | null = node; current !== null; current = current.parentElement) {
+      if (current.hasAttribute("hidden") || current.getAttribute("aria-hidden")?.toLowerCase() === "true") {
+        return false;
+      }
+    }
+    const visibilityCheck = (node as Element & {
+      checkVisibility?: (options?: { checkOpacity?: boolean; checkVisibilityCSS?: boolean }) => boolean;
+    }).checkVisibility;
+    if (typeof visibilityCheck === "function") {
+      try {
+        return visibilityCheck.call(node, { checkOpacity: true, checkVisibilityCSS: true });
+      } catch {
+        return false;
+      }
+    }
+    try {
+      if (node.getClientRects().length === 0) return false;
+    } catch {
+      return false;
+    }
+    const view = node.ownerDocument.defaultView;
+    if (view === null) return false;
+    for (let current: Element | null = node; current !== null; current = current.parentElement) {
+      const style = view.getComputedStyle(current);
+      const opacity = style.opacity.trim();
+      if (
+        style.display === "none"
+        || style.visibility === "hidden"
+        || style.visibility === "collapse"
+        || (opacity.length > 0 && Number(opacity) === 0)
+      ) {
+        return false;
+      }
+    }
+    return true;
   });
   return {
     noteHref: href('[data-field="note-link"]') ?? href('a[href*="/explore/"]'),

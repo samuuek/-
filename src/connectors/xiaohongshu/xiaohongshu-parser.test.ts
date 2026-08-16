@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   parseXiaohongshuCount,
   parseXiaohongshuPublishedAt,
@@ -13,6 +13,22 @@ function fixtureCards(): Element[] {
   const fixturePath = path.resolve("tests/fixtures/xiaohongshu/search-results.html");
   const document = new DOMParser().parseFromString(readFileSync(fixturePath, "utf8"), "text/html");
   return [...document.querySelectorAll('[data-testid="note-item"]')];
+}
+
+function cardWithControlledVideoEvidence(): { card: Element; video: Element; wrapper: HTMLElement } {
+  const [, , fixtureCard] = fixtureCards();
+  const card = document.importNode(fixtureCard!, true);
+  card.removeAttribute("data-content-type");
+  const video = card.querySelector("video")!;
+  const wrapper = document.createElement("div");
+  video.parentElement!.insertBefore(wrapper, video);
+  wrapper.append(video);
+  Object.defineProperty(video, "checkVisibility", { value: undefined, configurable: true });
+  Object.defineProperty(video, "getClientRects", {
+    value: () => [{ width: 320, height: 180 }],
+    configurable: true,
+  });
+  return { card, video, wrapper };
 }
 
 describe("parseXiaohongshuSearchCard", () => {
@@ -61,24 +77,86 @@ describe("parseXiaohongshuSearchCard", () => {
   });
 
   it("uses explicit note markers and otherwise requires visible video evidence", () => {
-    const [, imageCard, evidenceCard] = fixtureCards();
-    const unknownCard = evidenceCard!.cloneNode(true) as Element;
+    const [, imageCard, fixtureVideoCard] = fixtureCards();
+    const evidenceCard = fixtureVideoCard!.cloneNode(true) as Element;
+    evidenceCard.removeAttribute("data-content-type");
+    Object.defineProperty(evidenceCard.querySelector("video"), "checkVisibility", {
+      value: () => true,
+      configurable: true,
+    });
+    const unknownCard = evidenceCard.cloneNode(true) as Element;
     unknownCard.querySelector("video")?.remove();
-    const textCard = evidenceCard!.cloneNode(true) as Element;
+    const textCard = evidenceCard.cloneNode(true) as Element;
     textCard.setAttribute("data-content-type", "text");
 
     expect(parseXiaohongshuSearchCard(imageCard!, { now: capturedAt }).contentType).toBe("image");
     expect(parseXiaohongshuSearchCard(textCard, { now: capturedAt }).contentType).toBe("text");
-    expect(parseXiaohongshuSearchCard(evidenceCard!, { now: capturedAt }).contentType).toBe("video");
+    expect(parseXiaohongshuSearchCard(evidenceCard, { now: capturedAt }).contentType).toBe("video");
     expect(parseXiaohongshuSearchCard(unknownCard, { now: capturedAt }).contentType).toBeNull();
   });
 
   it("does not treat a hidden media placeholder as visible video evidence", () => {
     const [, , evidenceCard] = fixtureCards();
     const hiddenEvidenceCard = evidenceCard!.cloneNode(true) as Element;
+    hiddenEvidenceCard.removeAttribute("data-content-type");
     hiddenEvidenceCard.querySelector("video")?.setAttribute("hidden", "");
 
     expect(parseXiaohongshuSearchCard(hiddenEvidenceCard, { now: capturedAt }).contentType).toBeNull();
+  });
+
+  it("prefers Chromium checkVisibility with opacity and visibility checks", () => {
+    const { card, video } = cardWithControlledVideoEvidence();
+    const checkVisibility = vi.fn(() => true);
+    Object.defineProperty(video, "checkVisibility", { value: checkVisibility, configurable: true });
+
+    expect(parseXiaohongshuSearchCard(card, { now: capturedAt }).contentType).toBe("video");
+    expect(checkVisibility).toHaveBeenCalledWith({
+      checkOpacity: true,
+      checkVisibilityCSS: true,
+    });
+  });
+
+  it("rejects aria-hidden ancestors before trusting Chromium checkVisibility", () => {
+    const { card, video, wrapper } = cardWithControlledVideoEvidence();
+    wrapper.setAttribute("aria-hidden", "true");
+    const checkVisibility = vi.fn(() => true);
+    Object.defineProperty(video, "checkVisibility", { value: checkVisibility, configurable: true });
+
+    expect(parseXiaohongshuSearchCard(card, { now: capturedAt }).contentType).toBeNull();
+    expect(checkVisibility).not.toHaveBeenCalled();
+  });
+
+  it("fallback keeps a native video with a confirmed layout box and visible ancestors", () => {
+    const { card } = cardWithControlledVideoEvidence();
+
+    expect(parseXiaohongshuSearchCard(card, { now: capturedAt }).contentType).toBe("video");
+  });
+
+  it.each([
+    ["hidden attribute", (wrapper: HTMLElement) => wrapper.setAttribute("hidden", "")],
+    ["aria-hidden", (wrapper: HTMLElement) => wrapper.setAttribute("aria-hidden", "true")],
+    ["display none", (wrapper: HTMLElement) => { wrapper.style.display = "none"; }],
+    ["hidden visibility", (wrapper: HTMLElement) => { wrapper.style.visibility = "hidden"; }],
+    ["zero opacity", (wrapper: HTMLElement) => { wrapper.style.opacity = "0"; }],
+  ])("fallback rejects video evidence under a %s ancestor", (_name, hideAncestor) => {
+    const { card, wrapper } = cardWithControlledVideoEvidence();
+    hideAncestor(wrapper);
+
+    expect(parseXiaohongshuSearchCard(card, { now: capturedAt }).contentType).toBeNull();
+  });
+
+  it("fallback rejects a candidate hidden on itself", () => {
+    const { card, video } = cardWithControlledVideoEvidence();
+    video.setAttribute("aria-hidden", "true");
+
+    expect(parseXiaohongshuSearchCard(card, { now: capturedAt }).contentType).toBeNull();
+  });
+
+  it("fallback rejects a candidate without a layout box", () => {
+    const { card, video } = cardWithControlledVideoEvidence();
+    Object.defineProperty(video, "getClientRects", { value: () => [], configurable: true });
+
+    expect(parseXiaohongshuSearchCard(card, { now: capturedAt }).contentType).toBeNull();
   });
 
   it.each([
