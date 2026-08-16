@@ -1,11 +1,13 @@
 import { app, BrowserWindow, ipcMain } from "electron";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { openDatabase } from "./db/database";
 import { VideoRepository } from "./db/video-repository";
 import { registerSearchIpc } from "./ipc/search-ipc";
 import { MockConnector } from "../src/connectors/mock-connector";
 import type { Platform, VideoRecord } from "../src/domain/video";
 import { SearchService } from "../src/services/search-service";
+import { configureWindowSecurity, isTrustedApplicationFrame } from "./security/window-security";
 
 const useMockConnectors = process.argv.includes("--mock-connectors");
 
@@ -19,10 +21,14 @@ function mockRecords(platform: Platform, count: number): VideoRecord[] {
   return Array.from({ length: count }, (_, index) => ({
     platform,
     platformVideoId: `${platform}-work-${String(index + 1).padStart(3, "0")}`,
-    canonicalUrl: `https://example.com/${platform}/videos/${index + 1}`,
+    canonicalUrl: platform === "douyin"
+      ? `https://www.douyin.com/video/${platform}-work-${index + 1}`
+      : `https://www.xiaohongshu.com/explore/${platform}-work-${index + 1}`,
     authorPlatformId: `${platform}-author-${index + 1}`,
     authorName: `${platformName}职场研究员${index + 1}`,
-    authorUrl: `https://example.com/${platform}/authors/${index + 1}`,
+    authorUrl: platform === "douyin"
+      ? `https://www.douyin.com/user/${platform}-author-${index + 1}`
+      : `https://www.xiaohongshu.com/user/profile/${platform}-author-${index + 1}`,
     title: index === 0 ? "拒绝无效加班的三句话" : `工作汇报的高赞表达 ${index + 1}`,
     body: "职场成长与工作汇报的公开内容示例",
     contentType: index % 2 === 0 ? "口播" : "图文",
@@ -43,10 +49,16 @@ const connectors = [
   new MockConnector("douyin", mockRecords("douyin", 12), "authenticated", 20),
   new MockConnector("xiaohongshu", mockRecords("xiaohongshu", 12), "authenticated", 20),
 ];
+const rendererFilePath = path.join(__dirname, "..", "renderer", "index.html");
+const rendererUrl = app.isPackaged || useMockConnectors
+  ? pathToFileURL(rendererFilePath).toString()
+  : "http://localhost:5173/";
+let applicationWindow: BrowserWindow | null = null;
 registerSearchIpc({
   ipcMain,
   searchService: new SearchService(connectors, repository),
   repository,
+  isTrustedSender: (event) => isTrustedApplicationFrame(event, applicationWindow, rendererUrl),
 });
 
 function createWindow() {
@@ -60,9 +72,14 @@ function createWindow() {
       preload: path.join(__dirname, "preload.js")
     }
   });
+  applicationWindow = window;
+  window.on("closed", () => {
+    if (applicationWindow === window) applicationWindow = null;
+  });
+  configureWindowSecurity(window, rendererUrl);
 
   if (app.isPackaged || useMockConnectors) {
-    void window.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
+    void window.loadFile(rendererFilePath);
   } else {
     void window.loadURL("http://localhost:5173");
   }

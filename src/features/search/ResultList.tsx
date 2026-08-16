@@ -1,11 +1,11 @@
-import { videoStableKey, type VideoRecord } from "../../domain/video";
+import { videoStableKey, type SearchResultRecord } from "../../domain/video";
 import { ResultCard } from "./ResultCard";
 
 interface ResultListProps {
-  videos: readonly VideoRecord[];
+  videos: readonly SearchResultRecord[];
   selected: ReadonlySet<string>;
-  onToggleSelected(video: VideoRecord): void;
-  onAnalyze(video: VideoRecord): void;
+  onToggleSelected(video: SearchResultRecord): void;
+  onAnalyze(video: SearchResultRecord): void;
 }
 
 export function ResultList({ videos, selected, onToggleSelected, onAnalyze }: ResultListProps) {

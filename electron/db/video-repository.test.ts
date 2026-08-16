@@ -58,6 +58,24 @@ describe("VideoRepository", () => {
     expect(repository.listVideos({ limit: 20, offset: 0 })).toMatchObject([{ platformVideoId: "video-001" }]);
   });
 
+  it("upgrades an ID-less video at the same platform URL when its stable ID arrives", () => {
+    const database = createRepository();
+    databases.push(database);
+    const { repository } = database;
+
+    repository.upsertVideo({ ...qualifyingVideo, platformVideoId: null });
+    repository.upsertVideo({
+      ...qualifyingVideo,
+      platformVideoId: "discovered-stable-id",
+      title: "Stable identity discovered",
+      capturedAt: "2026-08-16T12:00:00Z",
+    });
+
+    expect(repository.listVideos({ limit: 20, offset: 0 })).toMatchObject([
+      { platformVideoId: "discovered-stable-id", title: "Stable identity discovered" },
+    ]);
+  });
+
   it("keeps distinct stable video IDs even when their canonical URLs match", () => {
     const database = createRepository();
     databases.push(database);
@@ -101,10 +119,58 @@ describe("VideoRepository", () => {
       },
     });
     repository.updateSearchJobProgress(job.id, { scanned: 12, matched: 4 });
-    repository.completeSearchJob(job.id, "completed");
+    repository.completeSearchJob(job.id, { status: "completed", reason: null });
 
     expect(
       db.prepare("SELECT status, scanned_count, matched_count, completed_at FROM search_jobs WHERE id = ?").get(job.id),
     ).toMatchObject({ status: "completed", scanned_count: 12, matched_count: 4, completed_at: expect.any(String) });
+  });
+
+  it("returns the job-time metric snapshot and exact match metadata after restart", () => {
+    const directory = mkdtempSync(join(tmpdir(), "radar-history-"));
+    const filePath = join(directory, "radar.sqlite");
+    const database = openDatabase(filePath);
+    const repository = new VideoRepository(database);
+    const job = repository.createSearchJob({
+      query: "职场成长",
+      hashtags: ["工作汇报"],
+      filters: {
+        platforms: ["douyin"],
+        maxFollowers: 50_000,
+        minLikes: 10_000,
+        minLikeFollowerRatio: 0.3,
+        publishedWithinDays: 90,
+        perPlatformLimit: 50,
+      },
+    });
+    const videoId = repository.upsertVideo(qualifyingVideo);
+    repository.recordSearchJobResult(job.id, videoId, true, qualifyingVideo, {
+      matchType: "direct-topic",
+      matchedTerms: ["职场成长", "#工作汇报"],
+    });
+    repository.completeSearchJob(job.id, { status: "completed", reason: null });
+    repository.upsertVideo({
+      ...qualifyingVideo,
+      likes: 99_000,
+      followers: 49_000,
+      capturedAt: "2026-08-17T00:00:00Z",
+    });
+    database.close();
+
+    const reopened = openDatabase(filePath);
+    const page = new VideoRepository(reopened).listSearchJobResults({ jobId: job.id, limit: 10, offset: 0 });
+
+    expect(page).toMatchObject({
+      total: 1,
+      items: [{
+        likes: qualifyingVideo.likes,
+        followers: qualifyingVideo.followers,
+        capturedAt: qualifyingVideo.capturedAt,
+        matchType: "direct-topic",
+        matchedTerms: ["职场成长", "#工作汇报"],
+      }],
+    });
+    reopened.close();
+    rmSync(directory, { recursive: true, force: true });
   });
 });

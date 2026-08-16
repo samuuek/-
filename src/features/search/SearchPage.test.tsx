@@ -1,11 +1,11 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { VideoRecord } from "../../domain/video";
+import type { SearchResultRecord } from "../../domain/video";
 import type { SearchProgressEvent } from "../../types/radar-api";
 import { SearchPage } from "./SearchPage";
 
-const completeVideo: VideoRecord = {
+const completeVideo: SearchResultRecord = {
   platform: "douyin",
   platformVideoId: "work-001",
   canonicalUrl: "https://www.douyin.com/video/work-001",
@@ -23,12 +23,14 @@ const completeVideo: VideoRecord = {
   collections: 1_200,
   shares: 540,
   capturedAt: "2026-08-16T08:00:00.000Z",
+  matchType: "direct-topic",
+  matchedTerms: ["职场成长", "#工作汇报"],
 };
 
-function installRadarApi(records: VideoRecord[]) {
+function installRadarApi(records: SearchResultRecord[]) {
   let progressListener: ((event: SearchProgressEvent) => void) | undefined;
   const search = {
-    start: vi.fn().mockResolvedValue({ jobId: "00000000-0000-4000-8000-000000000000" }),
+    start: vi.fn().mockResolvedValue({ status: "started", jobId: "00000000-0000-4000-8000-000000000000" }),
     cancel: vi.fn().mockResolvedValue({ cancelled: true }),
     listResults: vi.fn().mockResolvedValue({ items: records, total: records.length }),
     onProgress: vi.fn((listener: (event: SearchProgressEvent) => void) => {
@@ -117,8 +119,7 @@ describe("SearchPage", () => {
       search.emitProgress({
         jobId: "00000000-0000-4000-8000-000000000000",
         progress: { platform: "douyin", phase: "searching", scanned: 3, matched: 2 },
-        done: true,
-        cancelled: true,
+        outcome: { status: "cancelled", reason: { code: "cancelled-by-user" } },
       });
     });
     expect(await screen.findByText("搜索已取消，已保留当前结果")).toBeVisible();
@@ -189,8 +190,7 @@ describe("SearchPage", () => {
       search.emitProgress({
         jobId: "10000000-0000-4000-8000-000000000000",
         progress: { platform: "xiaohongshu", phase: "searching", scanned: 99, matched: 88 },
-        done: false,
-        cancelled: false,
+        outcome: null,
       });
     });
 
@@ -204,10 +204,9 @@ describe("SearchPage", () => {
       search.emitProgress({
         jobId: "00000000-0000-4000-8000-000000000000",
         progress: { platform: "douyin", phase: "complete", scanned: 12, matched: 10 },
-        done: true,
-        cancelled: false,
+        outcome: { status: "completed", reason: null },
       });
-      return { jobId: "00000000-0000-4000-8000-000000000000" };
+      return { status: "started", jobId: "00000000-0000-4000-8000-000000000000" };
     });
     const user = userEvent.setup();
     render(<SearchPage />);
@@ -215,7 +214,82 @@ describe("SearchPage", () => {
 
     await user.click(screen.getByRole("button", { name: "开始搜索" }));
 
-    expect(await screen.findByText("抖音：已读取 12 条，找到 10 条")).toBeVisible();
+    expect(await screen.findByText("搜索完成：已读取 12 条，找到 10 条")).toBeVisible();
+    expect(screen.getByRole("button", { name: "开始搜索" })).toBeEnabled();
+  });
+
+  it("renders the explicit match type and only the exact matched terms", async () => {
+    installRadarApi([{
+      ...completeVideo,
+      hashtags: ["职场成长", "工作汇报", "平台推荐"],
+      matchType: "hashtag",
+      matchedTerms: ["#工作汇报"],
+    }]);
+
+    render(<SearchPage />);
+
+    expect(await screen.findByText("话题标签命中")).toBeVisible();
+    expect(screen.getByText("#工作汇报")).toBeVisible();
+    expect(screen.queryByText("#平台推荐")).not.toBeInTheDocument();
+    expect(screen.queryByText("#职场成长")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    {
+      outcome: { status: "paused" as const, reason: { code: "login-expired" as const, platform: "douyin" as const } },
+      phase: "paused" as const,
+      copy: "抖音登录已失效，搜索已暂停；请重新登录后重试",
+    },
+    {
+      outcome: { status: "failed" as const, reason: { code: "platform-error" as const, platform: "xiaohongshu" as const } },
+      phase: "failed" as const,
+      copy: "小红书搜索失败，请检查网络或平台状态后重试",
+    },
+  ])("renders actionable $phase terminal copy", async ({ outcome, phase, copy }) => {
+    const search = installRadarApi([]);
+    const user = userEvent.setup();
+    render(<SearchPage />);
+    await user.type(screen.getByLabelText("主题或 #话题"), "职场成长");
+    await user.click(screen.getByRole("button", { name: "开始搜索" }));
+
+    act(() => {
+      search.emitProgress({
+        jobId: "00000000-0000-4000-8000-000000000000",
+        progress: { platform: outcome.reason.platform, phase, scanned: 4, matched: 1, reason: outcome.reason },
+        outcome,
+      });
+    });
+
+    expect(await screen.findByText(copy)).toBeVisible();
+    expect(screen.getByRole("button", { name: "开始搜索" })).toBeEnabled();
+  });
+
+  it("clears the prior job selection when a new search starts", async () => {
+    installRadarApi([completeVideo]);
+    const user = userEvent.setup();
+    render(<SearchPage />);
+    await user.click(await screen.findByRole("checkbox", { name: /选择视频/ }));
+    expect(screen.getByText("已选择 1 条")).toBeVisible();
+    await user.type(screen.getByLabelText("主题或 #话题"), "职场成长");
+
+    await user.click(screen.getByRole("button", { name: "开始搜索" }));
+
+    expect(screen.getByText("已选择 0 条")).toBeVisible();
+  });
+
+  it("renders a typed busy start result without treating it as a running job", async () => {
+    const search = installRadarApi([]);
+    search.start.mockResolvedValue({
+      status: "busy",
+      activeJobId: "10000000-0000-4000-8000-000000000000",
+    });
+    const user = userEvent.setup();
+    render(<SearchPage />);
+    await user.type(screen.getByLabelText("主题或 #话题"), "职场成长");
+
+    await user.click(screen.getByRole("button", { name: "开始搜索" }));
+
+    expect(await screen.findByText("已有搜索正在运行，请等待完成或取消后重试")).toBeVisible();
     expect(screen.getByRole("button", { name: "开始搜索" })).toBeEnabled();
   });
 });

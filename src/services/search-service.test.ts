@@ -103,9 +103,9 @@ describe("SearchService", () => {
       "xiaohongshu:search:end",
     ]);
     expect(database.repository.listVideos({ limit: 10, offset: 0 })).toHaveLength(2);
-    expect(summary).toMatchObject({ scanned: 3, matched: 3, cancelled: false });
+    expect(summary).toMatchObject({ scanned: 3, matched: 2, outcome: { status: "completed", reason: null } });
     expect(progress).toContain("douyin:checking-login:0:0");
-    expect(progress).toContain("xiaohongshu:complete:3:3");
+    expect(progress).toContain("xiaohongshu:complete:3:2");
   });
 
   it("caps each connector independently", async () => {
@@ -120,7 +120,7 @@ describe("SearchService", () => {
 
     const summary = await service.run({ ...request, filters: { ...request.filters, platforms: ["douyin"], perPlatformLimit: 2 } }, new AbortController().signal);
 
-    expect(summary).toMatchObject({ scanned: 2, matched: 2, cancelled: false });
+    expect(summary).toMatchObject({ scanned: 2, matched: 2, outcome: { status: "completed", reason: null } });
     expect(database.repository.listVideos({ limit: 10, offset: 0 })).toHaveLength(2);
   });
 
@@ -170,7 +170,12 @@ describe("SearchService", () => {
       (update) => progress.push(update.phase),
     );
 
-    expect(summary).toMatchObject({ scanned: 0, matched: 0, pausedPlatforms: ["douyin"] });
+    expect(summary).toMatchObject({
+      scanned: 0,
+      matched: 0,
+      pausedPlatforms: ["douyin"],
+      outcome: { status: "paused", reason: { code: "login-expired", platform: "douyin" } },
+    });
     expect(database.repository.listVideos({ limit: 10, offset: 0 })).toHaveLength(0);
     expect(progress).toContain("paused");
   });
@@ -194,7 +199,11 @@ describe("SearchService", () => {
       new AbortController().signal,
     );
 
-    expect(summary).toMatchObject({ scanned: 0, matched: 0, cancelled: true });
+    expect(summary).toMatchObject({
+      scanned: 0,
+      matched: 0,
+      outcome: { status: "cancelled", reason: { code: "cancelled-by-user" } },
+    });
   });
 
   it("keeps a record yielded by an in-flight next call after cancellation", async () => {
@@ -230,7 +239,11 @@ describe("SearchService", () => {
 
     const summary = await search;
 
-    expect(summary).toMatchObject({ scanned: 1, matched: 1, cancelled: true });
+    expect(summary).toMatchObject({
+      scanned: 1,
+      matched: 1,
+      outcome: { status: "cancelled", reason: { code: "cancelled-by-user" } },
+    });
     expect(database.repository.listVideos({ limit: 10, offset: 0 })).toHaveLength(1);
   });
 
@@ -249,9 +262,128 @@ describe("SearchService", () => {
       }
     });
 
-    expect(summary).toMatchObject({ scanned: 1, matched: 1, completedPlatforms: [], cancelled: true });
+    expect(summary).toMatchObject({
+      scanned: 1,
+      matched: 1,
+      completedPlatforms: [],
+      outcome: { status: "cancelled", reason: { code: "cancelled-by-user" } },
+    });
     expect(database.repository.listVideos({ limit: 10, offset: 0 })).toHaveLength(1);
     expect(events).toContain("douyin:search:start");
     expect(events).not.toContain("xiaohongshu:login");
+  });
+
+  it("counts a video once and promotes it when a later duplicate starts matching", async () => {
+    const database = createRepository();
+    databases.push(database);
+    const connector = new MockConnector("douyin", [
+      { ...qualifyingVideo, followers: 90_000 },
+      { ...qualifyingVideo, followers: 40_000, capturedAt: "2026-08-16T12:00:00Z" },
+      { ...qualifyingVideo, followers: 40_000, capturedAt: "2026-08-16T13:00:00Z" },
+    ]);
+    const observed: Array<{ matched: boolean; videoId: number }> = [];
+    const service = new SearchService([connector], database.repository);
+
+    const summary = await service.run(
+      { ...request, filters: { ...request.filters, platforms: ["douyin"], perPlatformLimit: 3 } },
+      new AbortController().signal,
+      undefined,
+      (_record, matched, videoId) => observed.push({ matched, videoId }),
+    );
+
+    expect(summary).toMatchObject({ scanned: 3, matched: 1 });
+    expect(observed).toEqual([
+      { matched: false, videoId: observed[0]?.videoId },
+      { matched: true, videoId: observed[0]?.videoId },
+      { matched: true, videoId: observed[0]?.videoId },
+    ]);
+  });
+
+  it("classifies exact topic, hashtag, and related connector results with exact matched terms", async () => {
+    const database = createRepository();
+    databases.push(database);
+    const connector = new MockConnector("douyin", [
+      { ...qualifyingVideo, title: "职场成长的表达", hashtags: ["工作汇报"] },
+      {
+        ...qualifyingVideo,
+        platformVideoId: "video-002",
+        canonicalUrl: "https://www.douyin.com/video/video-002",
+        title: "表达技巧",
+        body: "更清楚地沟通",
+        hashtags: ["工作汇报"],
+      },
+      {
+        ...qualifyingVideo,
+        platformVideoId: "video-003",
+        canonicalUrl: "https://www.douyin.com/video/video-003",
+        title: "表达技巧",
+        body: null,
+        hashtags: ["沟通"],
+      },
+    ]);
+    const metadata: unknown[] = [];
+    const service = new SearchService([connector], database.repository);
+
+    await service.run(
+      { ...request, filters: { ...request.filters, platforms: ["douyin"], perPlatformLimit: 3 } },
+      new AbortController().signal,
+      undefined,
+      (_record, _matched, _videoId, match) => metadata.push(match),
+    );
+
+    expect(metadata).toEqual([
+      { matchType: "direct-topic", matchedTerms: ["职场成长", "#工作汇报"] },
+      { matchType: "hashtag", matchedTerms: ["#工作汇报"] },
+      { matchType: "related", matchedTerms: [] },
+    ]);
+  });
+
+  it("classifies a plain topic found only in source hashtags as a hashtag match", async () => {
+    const database = createRepository();
+    databases.push(database);
+    const connector = new MockConnector("douyin", [{
+      ...qualifyingVideo,
+      title: "表达技巧",
+      body: "更清楚地沟通",
+      hashtags: ["职场成长"],
+    }]);
+    const metadata: unknown[] = [];
+    const service = new SearchService([connector], database.repository);
+
+    await service.run(
+      { ...request, hashtags: [], filters: { ...request.filters, platforms: ["douyin"] } },
+      new AbortController().signal,
+      undefined,
+      (_record, _matched, _videoId, match) => metadata.push(match),
+    );
+
+    expect(metadata).toEqual([{ matchType: "hashtag", matchedTerms: ["#职场成长"] }]);
+  });
+
+  it("returns a sanitized failed outcome without connector secrets", async () => {
+    const database = createRepository();
+    databases.push(database);
+    const connector: PlatformConnector = {
+      platform: "douyin",
+      async checkLogin() {
+        return "authenticated";
+      },
+      async *search() {
+        throw new Error("cookie=session-secret <html>private page</html>");
+      },
+    };
+    const service = new SearchService([connector], database.repository);
+
+    const summary = await service.run(
+      { ...request, filters: { ...request.filters, platforms: ["douyin"] } },
+      new AbortController().signal,
+    );
+
+    expect(summary.outcome).toEqual({
+      status: "failed",
+      reason: { code: "platform-error", platform: "douyin" },
+    });
+    expect(JSON.stringify(summary)).not.toContain("session-secret");
+    expect(JSON.stringify(summary)).not.toContain("<html>");
   });
 });

@@ -1,5 +1,9 @@
-import type { SearchProgress, SearchRequest } from "../connectors/platform-connector";
-import type { VideoRecord } from "../domain/video";
+import type {
+  SearchProgress,
+  SearchRequest,
+  SearchTerminalOutcome,
+} from "../connectors/platform-connector";
+import type { SearchResultRecord } from "../domain/video";
 
 export interface ResultPageQuery {
   jobId?: string;
@@ -8,20 +12,23 @@ export interface ResultPageQuery {
 }
 
 export interface ResultPage {
-  items: VideoRecord[];
+  items: SearchResultRecord[];
   total: number;
 }
 
 export interface SearchProgressEvent {
   jobId: string;
   progress: SearchProgress;
-  done: boolean;
-  cancelled: boolean;
+  outcome: SearchTerminalOutcome | null;
 }
+
+export type SearchStartResult =
+  | { status: "started"; jobId: string }
+  | { status: "busy"; activeJobId: string };
 
 export interface RadarApi {
   search: {
-    start(request: SearchRequest): Promise<{ jobId: string }>;
+    start(request: SearchRequest): Promise<SearchStartResult>;
     cancel(jobId: string): Promise<{ cancelled: boolean }>;
     listResults(query: ResultPageQuery): Promise<ResultPage>;
     onProgress(listener: (event: SearchProgressEvent) => void): () => void;

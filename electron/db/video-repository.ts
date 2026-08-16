@@ -1,6 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import type { Platform, SearchFilters, VideoRecord } from "../../src/domain/video";
+import type {
+  Platform,
+  SearchFilters,
+  SearchMatchMetadata,
+  SearchResultRecord,
+  VideoRecord,
+} from "../../src/domain/video";
+import type { SearchTerminalOutcome } from "../../src/connectors/platform-connector";
 
 export interface ListVideosQuery {
   limit: number;
@@ -13,7 +20,7 @@ export interface ListSearchJobResultsQuery extends ListVideosQuery {
 }
 
 export interface VideoResultPage {
-  items: VideoRecord[];
+  items: SearchResultRecord[];
   total: number;
 }
 
@@ -34,7 +41,7 @@ export interface SearchJobProgress {
   matched: number;
 }
 
-export type SearchJobStatus = "running" | "completed" | "cancelled" | "failed";
+export type SearchJobStatus = "running" | "completed" | "paused" | "cancelled" | "failed";
 export type CompletedSearchJobStatus = Exclude<SearchJobStatus, "running">;
 
 interface VideoRow {
@@ -55,6 +62,11 @@ interface VideoRow {
   collections: number | null;
   shares: number | null;
   captured_at: string;
+}
+
+interface SearchResultRow extends VideoRow {
+  match_type: SearchResultRecord["matchType"];
+  matched_terms_json: string;
 }
 
 export class VideoRepository {
@@ -93,18 +105,50 @@ export class VideoRepository {
     })();
   }
 
-  recordSearchJobResult(jobId: string, videoId: number, matched: boolean): void {
+  recordSearchJobResult(
+    jobId: string,
+    videoId: number,
+    matched: boolean,
+    snapshot: VideoRecord,
+    metadata: SearchMatchMetadata,
+  ): void {
     this.database.prepare(`
-      INSERT INTO search_job_results (job_id, video_id, matched, position)
+      INSERT INTO search_job_results (
+        job_id, video_id, matched, position,
+        snapshot_followers, snapshot_likes, snapshot_comments, snapshot_collections,
+        snapshot_shares, snapshot_captured_at, match_type, matched_terms_json
+      )
       VALUES (
         ?,
         ?,
         ?,
-        COALESCE((SELECT MAX(position) + 1 FROM search_job_results WHERE job_id = ?), 0)
+        COALESCE((SELECT MAX(position) + 1 FROM search_job_results WHERE job_id = ?), 0),
+        ?, ?, ?, ?, ?, ?, ?, ?
       )
       ON CONFLICT(job_id, video_id) DO UPDATE SET
-        matched = MAX(search_job_results.matched, excluded.matched)
-    `).run(jobId, videoId, matched ? 1 : 0, jobId);
+        matched = MAX(search_job_results.matched, excluded.matched),
+        snapshot_followers = CASE WHEN excluded.matched = 1 OR search_job_results.matched = 0 THEN excluded.snapshot_followers ELSE search_job_results.snapshot_followers END,
+        snapshot_likes = CASE WHEN excluded.matched = 1 OR search_job_results.matched = 0 THEN excluded.snapshot_likes ELSE search_job_results.snapshot_likes END,
+        snapshot_comments = CASE WHEN excluded.matched = 1 OR search_job_results.matched = 0 THEN excluded.snapshot_comments ELSE search_job_results.snapshot_comments END,
+        snapshot_collections = CASE WHEN excluded.matched = 1 OR search_job_results.matched = 0 THEN excluded.snapshot_collections ELSE search_job_results.snapshot_collections END,
+        snapshot_shares = CASE WHEN excluded.matched = 1 OR search_job_results.matched = 0 THEN excluded.snapshot_shares ELSE search_job_results.snapshot_shares END,
+        snapshot_captured_at = CASE WHEN excluded.matched = 1 OR search_job_results.matched = 0 THEN excluded.snapshot_captured_at ELSE search_job_results.snapshot_captured_at END,
+        match_type = CASE WHEN excluded.matched = 1 OR search_job_results.matched = 0 THEN excluded.match_type ELSE search_job_results.match_type END,
+        matched_terms_json = CASE WHEN excluded.matched = 1 OR search_job_results.matched = 0 THEN excluded.matched_terms_json ELSE search_job_results.matched_terms_json END
+    `).run(
+      jobId,
+      videoId,
+      matched ? 1 : 0,
+      jobId,
+      snapshot.followers,
+      snapshot.likes,
+      snapshot.comments,
+      snapshot.collections,
+      snapshot.shares,
+      snapshot.capturedAt,
+      metadata.matchType,
+      JSON.stringify(metadata.matchedTerms),
+    );
   }
 
   listSearchJobResults(query: ListSearchJobResultsQuery): VideoResultPage {
@@ -133,16 +177,18 @@ export class VideoRepository {
         v.content_type,
         v.hashtags_json,
         v.published_at,
-        m.followers,
-        m.likes,
-        m.comments,
-        m.collections,
-        m.shares,
-        m.captured_at
+        CASE WHEN result.snapshot_captured_at IS NULL THEN m.followers ELSE result.snapshot_followers END AS followers,
+        CASE WHEN result.snapshot_captured_at IS NULL THEN m.likes ELSE result.snapshot_likes END AS likes,
+        CASE WHEN result.snapshot_captured_at IS NULL THEN m.comments ELSE result.snapshot_comments END AS comments,
+        CASE WHEN result.snapshot_captured_at IS NULL THEN m.collections ELSE result.snapshot_collections END AS collections,
+        CASE WHEN result.snapshot_captured_at IS NULL THEN m.shares ELSE result.snapshot_shares END AS shares,
+        COALESCE(result.snapshot_captured_at, m.captured_at) AS captured_at,
+        result.match_type,
+        result.matched_terms_json
       FROM search_job_results AS result
       JOIN videos AS v ON v.id = result.video_id
       JOIN authors AS a ON a.id = v.author_id
-      JOIN video_metrics AS m ON m.id = (
+      LEFT JOIN video_metrics AS m ON m.id = (
         SELECT latest.id
         FROM video_metrics AS latest
         WHERE latest.video_id = v.id
@@ -152,9 +198,16 @@ export class VideoRepository {
       WHERE result.job_id = ? AND result.matched = 1
       ORDER BY result.position ASC
       LIMIT ? OFFSET ?
-    `).all(query.jobId, query.limit, query.offset) as VideoRow[];
+    `).all(query.jobId, query.limit, query.offset) as SearchResultRow[];
 
-    return { items: rows.map((row) => this.mapVideoRow(row)), total };
+    return {
+      items: rows.map((row) => ({
+        ...this.mapVideoRow(row),
+        matchType: row.match_type,
+        matchedTerms: JSON.parse(row.matched_terms_json) as string[],
+      })),
+      total,
+    };
   }
 
   findLatestSearchJobId(): string | null {
@@ -269,12 +322,17 @@ export class VideoRepository {
     `).run(progress.scanned, progress.matched, id);
   }
 
-  completeSearchJob(id: string, status: CompletedSearchJobStatus): void {
+  completeSearchJob(id: string, outcome: SearchTerminalOutcome): void {
     this.database.prepare(`
       UPDATE search_jobs
-      SET status = ?, completed_at = ?
+      SET status = ?, terminal_reason = ?, completed_at = ?
       WHERE id = ?
-    `).run(status, new Date().toISOString(), id);
+    `).run(
+      outcome.status,
+      outcome.reason === null ? null : JSON.stringify(outcome.reason),
+      new Date().toISOString(),
+      id,
+    );
   }
 
   private upsertAuthor(record: VideoRecord): number {
@@ -320,6 +378,12 @@ export class VideoRepository {
           FROM videos
           WHERE platform = ? AND platform_video_id = ?
         `).get(record.platform, record.platformVideoId)
+          ?? this.database.prepare(`
+            SELECT id
+            FROM videos
+            WHERE platform = ? AND canonical_url = ? AND platform_video_id IS NULL
+            LIMIT 1
+          `).get(record.platform, record.canonicalUrl)
     ) as { id: number } | undefined;
 
     if (existing === undefined) {

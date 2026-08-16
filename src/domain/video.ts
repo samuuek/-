@@ -20,6 +20,15 @@ export interface VideoRecord {
   capturedAt: string;
 }
 
+export type SearchMatchType = "direct-topic" | "hashtag" | "related";
+
+export interface SearchMatchMetadata {
+  matchType: SearchMatchType;
+  matchedTerms: string[];
+}
+
+export interface SearchResultRecord extends VideoRecord, SearchMatchMetadata {}
+
 export interface SearchFilters {
   platforms: Platform[];
   maxFollowers: number | null;

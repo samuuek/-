@@ -1,7 +1,11 @@
-import type { IpcMain } from "electron";
+import type { IpcMain, IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
 import type { VideoRepository } from "../db/video-repository";
-import type { SearchProgress, SearchRequest } from "../../src/connectors/platform-connector";
+import type {
+  SearchProgress,
+  SearchRequest,
+  SearchTerminalOutcome,
+} from "../../src/connectors/platform-connector";
 import type { SearchService } from "../../src/services/search-service";
 
 export const SEARCH_CHANNELS = {
@@ -55,16 +59,24 @@ interface RegisterSearchIpcOptions {
     "createSearchJob" | "updateSearchJobProgress" | "completeSearchJob" |
     "recordSearchJobResult" | "listSearchJobResults" | "findLatestSearchJobId"
   >;
+  isTrustedSender(event: IpcMainInvokeEvent): boolean;
 }
 
-export function registerSearchIpc({ ipcMain, searchService, repository }: RegisterSearchIpcOptions): void {
-  const controllers = new Map<string, AbortController>();
+export function registerSearchIpc({ ipcMain, searchService, repository, isTrustedSender }: RegisterSearchIpcOptions): void {
+  let activeSearch: { jobId: string; controller: AbortController } | null = null;
+  const assertTrustedSender = (event: IpcMainInvokeEvent) => {
+    if (!isTrustedSender(event)) throw new Error("Unauthorized IPC sender");
+  };
 
   ipcMain.handle(SEARCH_CHANNELS.start, (event, rawRequest: unknown) => {
+    assertTrustedSender(event);
     const request = parseSearchRequest(rawRequest);
+    if (activeSearch !== null) {
+      return { status: "busy" as const, activeJobId: activeSearch.jobId };
+    }
     const job = repository.createSearchJob(request);
     const controller = new AbortController();
-    controllers.set(job.id, controller);
+    activeSearch = { jobId: job.id, controller };
     let latestProgress: SearchProgress = {
       platform: request.filters.platforms[0],
       phase: "checking-login",
@@ -81,43 +93,61 @@ export function registerSearchIpc({ ipcMain, searchService, repository }: Regist
         event.sender.send(SEARCH_CHANNELS.progress, {
           jobId: job.id,
           progress,
-          done: false,
-          cancelled: false,
+          outcome: null,
         });
       },
-      (_record, matched, videoId) => repository.recordSearchJobResult(job.id, videoId, matched),
+      (record, matched, videoId, metadata) => repository.recordSearchJobResult(
+        job.id,
+        videoId,
+        matched,
+        record,
+        metadata,
+      ),
     ).then((summary) => {
       repository.updateSearchJobProgress(job.id, summary);
-      repository.completeSearchJob(job.id, summary.cancelled ? "cancelled" : "completed");
+      repository.completeSearchJob(job.id, summary.outcome);
+      const phase: SearchProgress["phase"] = summary.outcome.status === "completed"
+        ? "complete"
+        : summary.outcome.status;
       event.sender.send(SEARCH_CHANNELS.progress, {
         jobId: job.id,
-        progress: { ...latestProgress, scanned: summary.scanned, matched: summary.matched },
-        done: true,
-        cancelled: summary.cancelled,
+        progress: {
+          ...latestProgress,
+          phase,
+          scanned: summary.scanned,
+          matched: summary.matched,
+          ...(summary.outcome.reason === null ? {} : { reason: summary.outcome.reason }),
+        },
+        outcome: summary.outcome,
       });
     }).catch(() => {
-      repository.completeSearchJob(job.id, "failed");
+      const outcome: SearchTerminalOutcome = {
+        status: "failed",
+        reason: { code: "platform-error", platform: latestProgress.platform },
+      };
+      repository.completeSearchJob(job.id, outcome);
       event.sender.send(SEARCH_CHANNELS.progress, {
         jobId: job.id,
-        progress: latestProgress,
-        done: true,
-        cancelled: false,
+        progress: { ...latestProgress, phase: "failed", reason: outcome.reason },
+        outcome,
       });
     }).finally(() => {
-      controllers.delete(job.id);
+      if (activeSearch?.jobId === job.id) activeSearch = null;
     });
 
-    return { jobId: job.id };
+    return { status: "started" as const, jobId: job.id };
   });
 
-  ipcMain.handle(SEARCH_CHANNELS.cancel, (_event, rawJobId: unknown) => {
+  ipcMain.handle(SEARCH_CHANNELS.cancel, (event, rawJobId: unknown) => {
+    assertTrustedSender(event);
     const jobId = parseCancelRequest(rawJobId);
-    const controller = controllers.get(jobId);
-    controller?.abort();
-    return { cancelled: controller !== undefined };
+    if (activeSearch?.jobId !== jobId) return { cancelled: false };
+    activeSearch.controller.abort();
+    return { cancelled: true };
   });
 
-  ipcMain.handle(SEARCH_CHANNELS.listResults, (_event, rawQuery: unknown) => {
+  ipcMain.handle(SEARCH_CHANNELS.listResults, (event, rawQuery: unknown) => {
+    assertTrustedSender(event);
     const query = parseListResultsQuery(rawQuery);
     const jobId = query.jobId ?? repository.findLatestSearchJobId();
     if (jobId === null) return { items: [], total: 0 };

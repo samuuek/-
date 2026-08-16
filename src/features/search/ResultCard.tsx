@@ -1,11 +1,11 @@
 import { calculateLikeFollowerRatio } from "../../domain/filters";
-import { videoStableKey, type VideoRecord } from "../../domain/video";
+import { videoStableKey, type SearchResultRecord } from "../../domain/video";
 
 interface ResultCardProps {
-  video: VideoRecord;
+  video: SearchResultRecord;
   selected: boolean;
   onSelectedChange(): void;
-  onAnalyze(video: VideoRecord): void;
+  onAnalyze(video: SearchResultRecord): void;
 }
 
 function formatMetric(value: number | null): string {
@@ -14,7 +14,7 @@ function formatMetric(value: number | null): string {
   return new Intl.NumberFormat("zh-CN").format(value);
 }
 
-function formatRatio(video: VideoRecord): string {
+function formatRatio(video: SearchResultRecord): string {
   const value = calculateLikeFollowerRatio(video.likes, video.followers);
   return value === null ? "暂无数据" : `${Number((value * 100).toFixed(1))}%`;
 }
@@ -43,8 +43,15 @@ export function ResultCard({ video, selected, onSelectedChange, onAnalyze }: Res
       </div>
 
       <p className="result-card__date">发布于 {formatDate(video.publishedAt)}</p>
-      <div className="tag-list" aria-label="匹配话题">
-        {video.hashtags.length === 0 ? <span>暂无数据</span> : video.hashtags.map((tag) => <span key={tag}>#{tag}</span>)}
+      <div className="tag-list" aria-label="匹配信息">
+        <span className="match-type">{{
+          "direct-topic": "直接主题命中",
+          hashtag: "话题标签命中",
+          related: "相关结果",
+        }[video.matchType]}</span>
+        {video.matchedTerms.length === 0
+          ? <span>无直接命中词</span>
+          : video.matchedTerms.map((term) => <span key={term}>{term}</span>)}
       </div>
       <dl className="metric-list">
         <div><dt>粉丝</dt><dd>{formatMetric(video.followers)}</dd></div>

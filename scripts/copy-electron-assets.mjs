@@ -1,8 +1,10 @@
-import { copyFileSync, mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { copyFileSync, mkdirSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 
-const source = join("electron", "db", "migrations", "001-initial.sql");
-const destination = join("dist", "electron", "db", "migrations", "001-initial.sql");
+const sourceDirectory = join("electron", "db", "migrations");
+const destinationDirectory = join("dist", "electron", "db", "migrations");
 
-mkdirSync(dirname(destination), { recursive: true });
-copyFileSync(source, destination);
+mkdirSync(destinationDirectory, { recursive: true });
+for (const name of readdirSync(sourceDirectory).filter((entry) => entry.endsWith(".sql")).sort()) {
+  copyFileSync(join(sourceDirectory, name), join(destinationDirectory, name));
+}

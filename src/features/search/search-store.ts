@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_FILTERS } from "../../domain/filters";
-import { videoStableKey, type SearchFilters, type VideoRecord } from "../../domain/video";
+import { videoStableKey, type SearchFilters, type SearchResultRecord } from "../../domain/video";
 import type { SearchProgressEvent } from "../../types/radar-api";
 
 export type ResultSort = "likes" | "followers" | "ratio" | "comments" | "publishedAt";
@@ -11,12 +11,12 @@ function compareNullable(left: number | null, right: number | null): number {
   return right - left;
 }
 
-function ratio(video: VideoRecord): number | null {
+function ratio(video: SearchResultRecord): number | null {
   if (video.likes === null || video.followers === null || video.followers <= 0) return null;
   return video.likes / video.followers;
 }
 
-function sortVideos(records: readonly VideoRecord[], sort: ResultSort): VideoRecord[] {
+function sortVideos(records: readonly SearchResultRecord[], sort: ResultSort): SearchResultRecord[] {
   return [...records].sort((left, right) => {
     if (sort === "publishedAt") {
       return compareNullable(
@@ -42,7 +42,7 @@ function parseSearchText(value: string): { query: string; hashtags: string[] } {
 export function useSearchStore() {
   const [searchText, setSearchText] = useState("");
   const [filters, setFilters] = useState<SearchFilters>({ ...DEFAULT_FILTERS });
-  const [records, setRecords] = useState<VideoRecord[]>([]);
+  const [records, setRecords] = useState<SearchResultRecord[]>([]);
   const [total, setTotal] = useState(0);
   const [sort, setSort] = useState<ResultSort>("likes");
   const [pageSize, setPageSize] = useState(10);
@@ -63,13 +63,21 @@ export function useSearchStore() {
 
   const applyProgress = useCallback((event: SearchProgressEvent) => {
     const platform = event.progress.platform === "douyin" ? "抖音" : "小红书";
-    setProgressText(
-      event.cancelled
-        ? "搜索已取消，已保留当前结果"
-        : `${platform}：已读取 ${event.progress.scanned} 条，找到 ${event.progress.matched} 条`,
-    );
+    if (event.outcome === null) {
+      setProgressText(`${platform}：已读取 ${event.progress.scanned} 条，找到 ${event.progress.matched} 条`);
+    } else if (event.outcome.status === "completed") {
+      setProgressText(`搜索完成：已读取 ${event.progress.scanned} 条，找到 ${event.progress.matched} 条`);
+    } else if (event.outcome.status === "cancelled") {
+      setProgressText("搜索已取消，已保留当前结果");
+    } else if (event.outcome.status === "paused") {
+      const pausedPlatform = event.outcome.reason.platform === "douyin" ? "抖音" : "小红书";
+      setProgressText(`${pausedPlatform}登录已失效，搜索已暂停；请重新登录后重试`);
+    } else {
+      const failedPlatform = event.outcome.reason.platform === "douyin" ? "抖音" : "小红书";
+      setProgressText(`${failedPlatform}搜索失败，请检查网络或平台状态后重试`);
+    }
     void refreshResults(event.jobId);
-    if (event.done) {
+    if (event.outcome !== null) {
       setRunning(false);
       setJobId(null);
       activeJobId.current = null;
@@ -105,9 +113,15 @@ export function useSearchStore() {
     setRecords([]);
     setTotal(0);
     setPage(1);
+    setSelected(new Set());
     const terms = parseSearchText(searchText);
     try {
       const started = await window.radar.search.start({ ...terms, filters });
+      if (started.status === "busy") {
+        setRunning(false);
+        setProgressText("已有搜索正在运行，请等待完成或取消后重试");
+        return;
+      }
       activeJobId.current = started.jobId;
       setJobId(started.jobId);
       const pending = pendingProgress.current.get(started.jobId);
@@ -127,7 +141,7 @@ export function useSearchStore() {
     await window.radar.search.cancel(jobId);
   }, [jobId]);
 
-  const toggleSelected = useCallback((video: VideoRecord) => {
+  const toggleSelected = useCallback((video: SearchResultRecord) => {
     const key = videoStableKey(video);
     setSelected((current) => {
       const next = new Set(current);

@@ -12,6 +12,7 @@ import { registerSearchIpc, SEARCH_CHANNELS } from "./search-ipc";
 type Handler = (event: IpcEvent, payload: unknown) => unknown;
 interface IpcEvent {
   sender: { send(channel: string, payload: unknown): void };
+  senderFrame?: object;
 }
 
 describe("search IPC integration", () => {
@@ -48,7 +49,7 @@ describe("search IPC integration", () => {
       canonicalUrl: "https://www.douyin.com/video/prior-video",
       title: "旧任务结果",
     });
-    repository.completeSearchJob(priorJob.id, "completed");
+    repository.completeSearchJob(priorJob.id, { status: "completed", reason: null });
 
     const currentMatch = {
       ...qualifyingVideo,
@@ -77,11 +78,12 @@ describe("search IPC integration", () => {
         },
       },
       searchService: new SearchService(
-        [new MockConnector("douyin", [currentMatch, secondCurrentMatch, currentFilterFailure])],
+        [new MockConnector("douyin", [currentMatch, currentMatch, secondCurrentMatch, currentFilterFailure])],
         repository,
         () => new Date("2026-08-16T00:00:00Z"),
       ),
       repository,
+      isTrustedSender: () => true,
     });
 
     let resolveDone: (() => void) | undefined;
@@ -89,7 +91,7 @@ describe("search IPC integration", () => {
     const event: IpcEvent = {
       sender: {
         send(channel, payload) {
-          if (channel === SEARCH_CHANNELS.progress && (payload as { done?: boolean }).done) resolveDone?.();
+          if (channel === SEARCH_CHANNELS.progress && (payload as { outcome?: unknown }).outcome != null) resolveDone?.();
         },
       },
     };
@@ -116,5 +118,190 @@ describe("search IPC integration", () => {
 
     expect(page.total).toBe(2);
     expect(page.items.map((video) => video.title)).toEqual(["当前命中结果"]);
+    expect(database.prepare("SELECT scanned_count, matched_count FROM search_jobs WHERE id = ?").get(started.jobId)).toEqual({
+      scanned_count: 4,
+      matched_count: page.total,
+    });
+  });
+
+  it("rejects every search channel from an untrusted frame before side effects", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "radar-search-ipc-trust-"));
+    const database = openDatabase(join(directory, "radar.sqlite"));
+    cleanups.push(() => {
+      database.close();
+      rmSync(directory, { recursive: true, force: true });
+    });
+    const repository = new VideoRepository(database);
+    const handlers = new Map<string, Handler>();
+    registerSearchIpc({
+      ipcMain: {
+        handle(channel, handler) {
+          handlers.set(channel, handler as Handler);
+        },
+      },
+      searchService: new SearchService([], repository),
+      repository,
+      isTrustedSender: () => false,
+    });
+    const untrustedEvent: IpcEvent = { sender: { send() {} }, senderFrame: {} };
+    const validRequest = {
+      query: "当前搜索",
+      hashtags: [],
+      filters: {
+        platforms: ["douyin"] as const,
+        maxFollowers: null,
+        minLikes: null,
+        minLikeFollowerRatio: null,
+        publishedWithinDays: null,
+        perPlatformLimit: 50,
+      },
+    };
+
+    expect(() => handlers.get(SEARCH_CHANNELS.start)?.(untrustedEvent, validRequest)).toThrow("Unauthorized IPC sender");
+    expect(() => handlers.get(SEARCH_CHANNELS.cancel)?.(untrustedEvent, "00000000-0000-4000-8000-000000000000")).toThrow("Unauthorized IPC sender");
+    expect(() => handlers.get(SEARCH_CHANNELS.listResults)?.(untrustedEvent, { limit: 10, offset: 0 })).toThrow("Unauthorized IPC sender");
+    expect(database.prepare("SELECT COUNT(*) AS count FROM search_jobs").get()).toEqual({ count: 0 });
+  });
+
+  it("returns a typed busy result when a second valid start arrives while one search is active", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "radar-search-ipc-busy-"));
+    const database = openDatabase(join(directory, "radar.sqlite"));
+    cleanups.push(() => {
+      database.close();
+      rmSync(directory, { recursive: true, force: true });
+    });
+    const repository = new VideoRepository(database);
+    let releaseSearch!: () => void;
+    const searchBlocked = new Promise<void>((resolve) => { releaseSearch = resolve; });
+    let connectorStarts = 0;
+    const connector = {
+      platform: "douyin" as const,
+      async checkLogin() {
+        return "authenticated" as const;
+      },
+      async *search() {
+        connectorStarts += 1;
+        await searchBlocked;
+        yield qualifyingVideo;
+      },
+    };
+    const handlers = new Map<string, Handler>();
+    registerSearchIpc({
+      ipcMain: {
+        handle(channel, handler) {
+          handlers.set(channel, handler as Handler);
+        },
+      },
+      searchService: new SearchService([connector], repository),
+      repository,
+      isTrustedSender: () => true,
+    });
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => { resolveDone = resolve; });
+    const event: IpcEvent = {
+      sender: {
+        send(channel, payload) {
+          if (channel === SEARCH_CHANNELS.progress && (payload as { outcome?: unknown }).outcome != null) resolveDone();
+        },
+      },
+    };
+    const request = {
+      query: "当前搜索",
+      hashtags: [],
+      filters: {
+        platforms: ["douyin"] as const,
+        maxFollowers: null,
+        minLikes: null,
+        minLikeFollowerRatio: null,
+        publishedWithinDays: null,
+        perPlatformLimit: 50,
+      },
+    };
+
+    const first = handlers.get(SEARCH_CHANNELS.start)?.(event, request) as { status: string; jobId: string };
+    const second = handlers.get(SEARCH_CHANNELS.start)?.(event, request);
+
+    expect(first).toMatchObject({ status: "started", jobId: expect.any(String) });
+    expect(second).toEqual({ status: "busy", activeJobId: first.jobId });
+    expect(connectorStarts).toBe(0);
+    expect(database.prepare("SELECT COUNT(*) AS count FROM search_jobs").get()).toEqual({ count: 1 });
+
+    await Promise.resolve();
+    expect(connectorStarts).toBe(1);
+    releaseSearch();
+    await done;
+  });
+
+  it.each([
+    {
+      name: "paused",
+      connector: new MockConnector("douyin", [], "expired"),
+      expected: { status: "paused", reason: { code: "login-expired", platform: "douyin" } },
+    },
+    {
+      name: "failed",
+      connector: {
+        platform: "douyin" as const,
+        async checkLogin() { return "authenticated" as const; },
+        async *search() { throw new Error("cookie=secret-token <html>private</html>"); },
+      },
+      expected: { status: "failed", reason: { code: "platform-error", platform: "douyin" } },
+    },
+  ])("persists and emits a sanitized typed $name outcome", async ({ connector, expected }) => {
+    const directory = mkdtempSync(join(tmpdir(), "radar-search-ipc-outcome-"));
+    const database = openDatabase(join(directory, "radar.sqlite"));
+    cleanups.push(() => {
+      database.close();
+      rmSync(directory, { recursive: true, force: true });
+    });
+    const repository = new VideoRepository(database);
+    const handlers = new Map<string, Handler>();
+    registerSearchIpc({
+      ipcMain: {
+        handle(channel, handler) {
+          handlers.set(channel, handler as Handler);
+        },
+      },
+      searchService: new SearchService([connector], repository),
+      repository,
+      isTrustedSender: () => true,
+    });
+    let terminalEvent: { jobId: string; outcome: unknown } | undefined;
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => { resolveDone = resolve; });
+    const event: IpcEvent = {
+      sender: {
+        send(channel, payload) {
+          const progress = payload as { outcome?: unknown };
+          if (channel === SEARCH_CHANNELS.progress && progress.outcome !== null && progress.outcome !== undefined) {
+            terminalEvent = payload as { jobId: string; outcome: unknown };
+            resolveDone();
+          }
+        },
+      },
+    };
+    const started = handlers.get(SEARCH_CHANNELS.start)?.(event, {
+      query: "当前搜索",
+      hashtags: [],
+      filters: {
+        platforms: ["douyin"] as const,
+        maxFollowers: null,
+        minLikes: null,
+        minLikeFollowerRatio: null,
+        publishedWithinDays: null,
+        perPlatformLimit: 50,
+      },
+    }) as { status: "started"; jobId: string };
+    await done;
+
+    expect(terminalEvent?.outcome).toEqual(expected);
+    const persisted = database.prepare("SELECT status, terminal_reason FROM search_jobs WHERE id = ?").get(started.jobId) as {
+      status: string;
+      terminal_reason: string;
+    };
+    expect(persisted.status).toBe(expected.status);
+    expect(JSON.parse(persisted.terminal_reason)).toEqual(expected.reason);
+    expect(JSON.stringify({ terminalEvent, persisted })).not.toContain("secret-token");
+    expect(JSON.stringify({ terminalEvent, persisted })).not.toContain("<html>");
   });
 });
