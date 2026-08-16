@@ -5,7 +5,7 @@
   "main": "dist/electron/main.js",
   "scripts": {
     "dev": "npm run build && concurrently -k \"vite\" \"wait-on http://localhost:5173 && electron .\"",
-    "build": "tsc && set VITE_CONFIG_NATIVE_IGNORE_WARNING=true&& vite build",
+    "build": "tsc && node scripts/copy-electron-assets.mjs && set VITE_CONFIG_NATIVE_IGNORE_WARNING=true&& vite build",
     "test": "set VITE_CONFIG_NATIVE_IGNORE_WARNING=true&& vitest run",
     "typecheck": "tsc --noEmit",
     "test:e2e": "playwright test"

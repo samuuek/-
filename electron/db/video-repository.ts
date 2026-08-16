@@ -219,19 +219,19 @@ export class VideoRepository {
   }
 
   private upsertVideoDetails(record: VideoRecord, authorId: number): number {
-    const existing = this.database.prepare(`
-      SELECT id
-      FROM videos
-      WHERE platform = ?
-        AND (canonical_url = ? OR (? IS NOT NULL AND platform_video_id = ?))
-      ORDER BY CASE WHEN platform_video_id = ? THEN 0 ELSE 1 END
-      LIMIT 1
-    `).get(
-      record.platform,
-      record.canonicalUrl,
-      record.platformVideoId,
-      record.platformVideoId,
-      record.platformVideoId,
+    const existing = (record.platformVideoId === null
+      ? this.database.prepare(`
+          SELECT id
+          FROM videos
+          WHERE platform = ? AND canonical_url = ?
+          ORDER BY CASE WHEN platform_video_id IS NULL THEN 0 ELSE 1 END
+          LIMIT 1
+        `).get(record.platform, record.canonicalUrl)
+      : this.database.prepare(`
+          SELECT id
+          FROM videos
+          WHERE platform = ? AND platform_video_id = ?
+        `).get(record.platform, record.platformVideoId)
     ) as { id: number } | undefined;
 
     if (existing === undefined) {

@@ -58,6 +58,20 @@ describe("VideoRepository", () => {
     expect(repository.listVideos({ limit: 20, offset: 0 })).toMatchObject([{ platformVideoId: "video-001" }]);
   });
 
+  it("keeps distinct stable video IDs even when their canonical URLs match", () => {
+    const database = createRepository();
+    databases.push(database);
+    const { repository } = database;
+
+    repository.upsertVideo(qualifyingVideo);
+    repository.upsertVideo({ ...qualifyingVideo, platformVideoId: "video-002", capturedAt: "2026-08-16T12:00:00Z" });
+
+    expect(repository.listVideos({ limit: 20, offset: 0 })).toMatchObject([
+      { platformVideoId: "video-002" },
+      { platformVideoId: "video-001" },
+    ]);
+  });
+
   it("returns a requested page of newest captured videos", () => {
     const database = createRepository();
     databases.push(database);

@@ -57,8 +57,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_videos_platform_video_id
   ON videos(platform, platform_video_id)
   WHERE platform_video_id IS NOT NULL;
 
+DROP INDEX IF EXISTS idx_videos_platform_canonical_url;
+
 CREATE UNIQUE INDEX IF NOT EXISTS idx_videos_platform_canonical_url
-  ON videos(platform, canonical_url);
+  ON videos(platform, canonical_url)
+  WHERE platform_video_id IS NULL;
 
 CREATE TABLE IF NOT EXISTS video_metrics (
   id INTEGER PRIMARY KEY,
