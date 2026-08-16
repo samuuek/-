@@ -61,7 +61,34 @@ describe("SessionManager platform isolation", () => {
       status: "expired",
       lastVerifiedAt: null,
     });
+    expect(restoredContext.close).toHaveBeenCalledOnce();
     await expect(manager.getContext("douyin")).resolves.toBeNull();
+  });
+
+  it("closes and evicts a restored context when status detection throws", async () => {
+    const store = metadataStoreStub();
+    await store.save({ platform: "douyin", status: "authenticated" });
+    const failedContext = {
+      ...contextStub(),
+      detectStatus: vi.fn(async () => { throw new Error("browser closed"); }),
+    };
+    const recoveredContext = {
+      ...contextStub(),
+      detectStatus: vi.fn(async () => "authenticated" as const),
+    };
+    const launchPersistentContext = vi.fn()
+      .mockResolvedValueOnce(failedContext)
+      .mockResolvedValueOnce(recoveredContext);
+    const manager = new SessionManager({
+      userDataDirectory: path.join("C:", "radar-data"),
+      credentialStore: store,
+      launchPersistentContext,
+    });
+
+    await expect(manager.getStatus("douyin")).rejects.toThrow("browser closed");
+    expect(failedContext.close).toHaveBeenCalledOnce();
+    await expect(manager.getStatus("douyin")).resolves.toBe("authenticated");
+    expect(launchPersistentContext).toHaveBeenCalledTimes(2);
   });
 
   it("rejects persisted metadata whose profile directory is not the derived platform path", async () => {
@@ -264,6 +291,8 @@ describe("CredentialStore secret rejection", () => {
     { profileDirectory: "C:\\radar-data\r\nAuthorization: Bearer secret" },
     { profileDirectory: "foo=bar; Path=/" },
     { profileDirectory: "Bearer secret-token" },
+    { profileDirectory: "C:\\radar\\sessions\\sessionid=secret" },
+    { profileDirectory: "C:\\radar\\Authorization: Basic secret" },
     { lastVerifiedAt: "2026-08-16T10:00:00.000Z\r\nSet-Cookie: sid=secret" },
   ])("rejects secret or header material placed in an allowed field %#", async (patch) => {
     const store = new CredentialStore({

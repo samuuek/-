@@ -88,9 +88,9 @@ function isCanonicalIsoTimestamp(value: string): boolean {
 function containsCredentialMaterial(value: string): boolean {
   return /[\u0000-\u001f\u007f]/u.test(value)
     || /password|passcode|sms[\s_-]*code/iu.test(value)
-    || /(?:^|\s)(?:cookie|set-cookie|authorization|proxy-authorization)\s*:/iu.test(value)
+    || /(?:^|[^A-Za-z0-9_-])(?:cookie|set-cookie|authorization|proxy-authorization)\s*:/iu.test(value)
     || /\bbearer\s+\S+/iu.test(value)
-    || /(?:^|[;\s])[A-Za-z0-9_.-]+\s*=\s*[^;\s]+(?:\s*;|$)/u.test(value);
+    || /(?:^|[^A-Za-z0-9_.-])[A-Za-z0-9_.-]+\s*=\s*[^;\s]+(?:\s*;|$)/u.test(value);
 }
 
 function isMissingFile(error: unknown): boolean {

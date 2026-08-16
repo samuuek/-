@@ -42,6 +42,7 @@ export function usePlatformAccountStatuses(): { statuses: PlatformAccountStatuse
         })
         .catch(() => {
           if (active) {
+            setStatuses(initialStatuses);
             setLoaded(true);
             setAvailable(false);
           }

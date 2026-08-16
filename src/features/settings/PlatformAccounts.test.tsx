@@ -1,9 +1,33 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SearchFilters } from "../../domain/video";
 import { SearchControls } from "../search/SearchControls";
-import { PlatformAccounts } from "./PlatformAccounts";
+import { PlatformAccounts, usePlatformAccountStatuses } from "./PlatformAccounts";
+
+const searchFilters: SearchFilters = {
+  platforms: ["douyin", "xiaohongshu"],
+  maxFollowers: 50_000,
+  minLikes: 10_000,
+  minLikeFollowerRatio: 0.3,
+  publishedWithinDays: 7,
+  perPlatformLimit: 50,
+};
+
+function AccountAwareSearchControls() {
+  const accountState = usePlatformAccountStatuses();
+  return <SearchControls
+    searchText="职场成长"
+    onSearchTextChange={vi.fn()}
+    filters={searchFilters}
+    onFiltersChange={vi.fn()}
+    running={false}
+    onStart={vi.fn()}
+    onCancel={vi.fn()}
+    platformStatuses={accountState.statuses}
+    platformStatusesLoaded={accountState.loaded}
+  />;
+}
 
 function installAccountApi() {
   const statuses = {
@@ -25,6 +49,7 @@ function installAccountApi() {
 afterEach(() => {
   cleanup();
   Reflect.deleteProperty(window, "radar");
+  vi.useRealTimers();
 });
 
 describe("PlatformAccounts", () => {
@@ -75,19 +100,42 @@ describe("PlatformAccounts", () => {
 });
 
 describe("authenticated search platform availability", () => {
+  it("clears stale authentication when a later account poll fails", async () => {
+    vi.useFakeTimers();
+    const getStatus = vi.fn()
+      .mockResolvedValueOnce("authenticated")
+      .mockResolvedValueOnce("authenticated")
+      .mockRejectedValue(new Error("account IPC unavailable"));
+    Object.defineProperty(window, "radar", {
+      configurable: true,
+      value: {
+        accounts: {
+          getStatus,
+          openLogin: vi.fn(),
+          clearSession: vi.fn(),
+        },
+      },
+    });
+    render(<AccountAwareSearchControls />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByLabelText("抖音")).toBeEnabled();
+    expect(screen.getByLabelText("小红书")).toBeEnabled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(2_000);
+      await Promise.resolve();
+    });
+
+    expect(screen.getByLabelText("抖音")).toBeDisabled();
+    expect(screen.getByLabelText("小红书")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "开始搜索" })).toBeDisabled();
+  });
+
   it("defaults both platforms to visible and disabled without account status", () => {
-    const filters: SearchFilters = {
-      platforms: ["douyin", "xiaohongshu"],
-      maxFollowers: 50_000,
-      minLikes: 10_000,
-      minLikeFollowerRatio: 0.3,
-      publishedWithinDays: 7,
-      perPlatformLimit: 50,
-    };
     render(<SearchControls
       searchText="职场成长"
       onSearchTextChange={vi.fn()}
-      filters={filters}
+      filters={searchFilters}
       onFiltersChange={vi.fn()}
       running={false}
       onStart={vi.fn()}

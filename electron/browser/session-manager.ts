@@ -116,13 +116,31 @@ export class SessionManager {
     }
     const currentStatus = metadata?.status ?? "logged-out";
     let context = this.contexts.get(platform);
+    let restoredContext = false;
     if (currentStatus === "authenticated" && context === undefined) {
       context = await this.options.launchPersistentContext(this.profileDirectory(platform), { headless: false });
       this.contexts.set(platform, context);
+      restoredContext = true;
     }
-    const detected = await context?.detectStatus?.(platform);
+    let detected: "authenticated" | "verification-required" | undefined;
+    try {
+      detected = await context?.detectStatus?.(platform);
+    } catch (error) {
+      if (restoredContext && context !== undefined) {
+        try {
+          await this.discardContext(platform, context);
+        } catch {
+          // Preserve the detection failure while still evicting the unusable context.
+        }
+      }
+      throw error;
+    }
     if (currentStatus === "authenticated" && detected === undefined) {
-      await this.saveStatus(platform, "expired");
+      try {
+        await this.saveStatus(platform, "expired");
+      } finally {
+        if (restoredContext && context !== undefined) await this.discardContext(platform, context);
+      }
       return "expired";
     }
     if (detected === undefined) return currentStatus;
@@ -132,7 +150,13 @@ export class SessionManager {
         ? "expired"
         : currentStatus;
     if (status !== currentStatus) {
-      await this.saveStatus(platform, status);
+      try {
+        await this.saveStatus(platform, status);
+      } finally {
+        if (restoredContext && status !== "authenticated" && context !== undefined) {
+          await this.discardContext(platform, context);
+        }
+      }
     }
     return status;
   }
@@ -159,6 +183,11 @@ export class SessionManager {
       status,
       lastVerifiedAt: status === "authenticated" ? this.now().toISOString() : null,
     });
+  }
+
+  private async discardContext(platform: Platform, context: PersistentBrowserContext): Promise<void> {
+    if (this.contexts.get(platform) === context) this.contexts.delete(platform);
+    await context.close();
   }
 
   private enqueuePlatformOperation<T>(platform: Platform, operation: () => Promise<T>): Promise<T> {
