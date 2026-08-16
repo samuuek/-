@@ -201,7 +201,22 @@ export function snapshotXiaohongshuSearchCard(element: Element): XiaohongshuCard
       }
     }
     try {
-      if (node.getClientRects().length === 0) return false;
+      const isFiniteNumber = (value: unknown): value is number =>
+        typeof value === "number" && Number.isFinite(value);
+      const hasPositiveArea = [...node.getClientRects()].some((rect) => {
+        const width = isFiniteNumber(rect.width)
+          ? rect.width
+          : isFiniteNumber(rect.left) && isFiniteNumber(rect.right)
+            ? rect.right - rect.left
+            : null;
+        const height = isFiniteNumber(rect.height)
+          ? rect.height
+          : isFiniteNumber(rect.top) && isFiniteNumber(rect.bottom)
+            ? rect.bottom - rect.top
+            : null;
+        return width !== null && height !== null && width > 0 && height > 0;
+      });
+      if (!hasPositiveArea) return false;
     } catch {
       return false;
     }

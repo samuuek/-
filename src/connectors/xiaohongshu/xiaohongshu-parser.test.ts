@@ -160,6 +160,28 @@ describe("parseXiaohongshuSearchCard", () => {
   });
 
   it.each([
+    ["zero width", [{ width: 0, height: 180 }], null],
+    ["zero height", [{ width: 320, height: 0 }], null],
+    ["multiple zero-area rectangles", [{ width: 0, height: 180 }, { width: 320, height: 0 }], null],
+    ["one positive rectangle among zero-area rectangles", [
+      { width: 0, height: 180 },
+      { width: 320, height: 180 },
+      { width: 320, height: 0 },
+    ], "video"],
+    ["positive bounds-only rectangle", [{ left: 10, right: 330, top: 20, bottom: 200 }], "video"],
+    ["zero-area bounds-only rectangle", [{ left: 10, right: 10, top: 20, bottom: 200 }], null],
+    ["unconfirmed rectangle dimensions", [{ left: 10, top: 20 }], null],
+  ] as const)("fallback classifies %s conservatively", (_name, rectangles, expected) => {
+    const { card, video } = cardWithControlledVideoEvidence();
+    Object.defineProperty(video, "getClientRects", {
+      value: () => rectangles,
+      configurable: true,
+    });
+
+    expect(parseXiaohongshuSearchCard(card, { now: capturedAt }).contentType).toBe(expected);
+  });
+
+  it.each([
     "https://example.com/explore/64f1234567890abcdeffedc1",
     "http://www.xiaohongshu.com/explore/64f1234567890abcdeffedc1",
     "https://www.xiaohongshu.com/search_result/64f1234567890abcdeffedc1",
