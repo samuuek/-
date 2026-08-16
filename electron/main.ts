@@ -1,5 +1,53 @@
-import { app, BrowserWindow } from "electron";
+import { app, BrowserWindow, ipcMain } from "electron";
 import path from "node:path";
+import { openDatabase } from "./db/database";
+import { VideoRepository } from "./db/video-repository";
+import { registerSearchIpc } from "./ipc/search-ipc";
+import { MockConnector } from "../src/connectors/mock-connector";
+import type { Platform, VideoRecord } from "../src/domain/video";
+import { SearchService } from "../src/services/search-service";
+
+const useMockConnectors = process.argv.includes("--mock-connectors");
+
+if (useMockConnectors && process.env.RADAR_E2E_DATA_DIR) {
+  app.setPath("userData", process.env.RADAR_E2E_DATA_DIR);
+}
+
+function mockRecords(platform: Platform, count: number): VideoRecord[] {
+  const platformName = platform === "douyin" ? "抖音" : "小红书";
+  const now = Date.now();
+  return Array.from({ length: count }, (_, index) => ({
+    platform,
+    platformVideoId: `${platform}-work-${String(index + 1).padStart(3, "0")}`,
+    canonicalUrl: `https://example.com/${platform}/videos/${index + 1}`,
+    authorPlatformId: `${platform}-author-${index + 1}`,
+    authorName: `${platformName}职场研究员${index + 1}`,
+    authorUrl: `https://example.com/${platform}/authors/${index + 1}`,
+    title: index === 0 ? "拒绝无效加班的三句话" : `工作汇报的高赞表达 ${index + 1}`,
+    body: "职场成长与工作汇报的公开内容示例",
+    contentType: index % 2 === 0 ? "口播" : "图文",
+    hashtags: ["职场成长", "工作汇报"],
+    publishedAt: new Date(now - index * 86_400_000).toISOString(),
+    followers: 30_000 + index * 500,
+    likes: 18_000 + index * 120,
+    comments: 860 + index * 9,
+    collections: 1_200 + index * 10,
+    shares: 540 + index * 4,
+    capturedAt: new Date(now + index).toISOString(),
+  }));
+}
+
+const database = openDatabase(path.join(app.getPath("userData"), "video-inspiration-radar.sqlite"));
+const repository = new VideoRepository(database);
+const connectors = [
+  new MockConnector("douyin", mockRecords("douyin", 12)),
+  new MockConnector("xiaohongshu", mockRecords("xiaohongshu", 12)),
+];
+registerSearchIpc({
+  ipcMain,
+  searchService: new SearchService(connectors, repository),
+  repository,
+});
 
 function createWindow() {
   const window = new BrowserWindow({
@@ -8,11 +56,12 @@ function createWindow() {
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
       preload: path.join(__dirname, "preload.js")
     }
   });
 
-  if (app.isPackaged) {
+  if (app.isPackaged || useMockConnectors) {
     void window.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
   } else {
     void window.loadURL("http://localhost:5173");
@@ -33,4 +82,8 @@ app.on("window-all-closed", () => {
   if (process.platform !== "darwin") {
     app.quit();
   }
+});
+
+app.on("before-quit", () => {
+  database.close();
 });

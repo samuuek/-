@@ -1,3 +1,1 @@
-interface Window {
-  radar: Record<string, never>;
-}
+/// <reference types="vite/client" />
