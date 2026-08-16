@@ -26,6 +26,7 @@ export function usePlatformAccountStatuses(): { statuses: PlatformAccountStatuse
 
   useEffect(() => {
     let active = true;
+    let requestSequence = 0;
     const accounts = window.radar.accounts;
     if (accounts === undefined) {
       setLoaded(true);
@@ -33,15 +34,17 @@ export function usePlatformAccountStatuses(): { statuses: PlatformAccountStatuse
     }
     setAvailable(true);
     const refresh = () => {
+      const request = ++requestSequence;
       void Promise.all(platforms.map(async (platform) => [platform, await accounts.getStatus(platform)] as const))
         .then((entries) => {
-          if (active) {
+          if (active && request === requestSequence) {
             setStatuses(Object.fromEntries(entries) as PlatformAccountStatuses);
             setLoaded(true);
+            setAvailable(true);
           }
         })
         .catch(() => {
-          if (active) {
+          if (active && request === requestSequence) {
             setStatuses(initialStatuses);
             setLoaded(true);
             setAvailable(false);

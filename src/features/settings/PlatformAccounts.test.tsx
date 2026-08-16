@@ -5,6 +5,16 @@ import type { SearchFilters } from "../../domain/video";
 import { SearchControls } from "../search/SearchControls";
 import { PlatformAccounts, usePlatformAccountStatuses } from "./PlatformAccounts";
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
 const searchFilters: SearchFilters = {
   platforms: ["douyin", "xiaohongshu"],
   maxFollowers: 50_000,
@@ -16,17 +26,20 @@ const searchFilters: SearchFilters = {
 
 function AccountAwareSearchControls() {
   const accountState = usePlatformAccountStatuses();
-  return <SearchControls
-    searchText="职场成长"
-    onSearchTextChange={vi.fn()}
-    filters={searchFilters}
-    onFiltersChange={vi.fn()}
-    running={false}
-    onStart={vi.fn()}
-    onCancel={vi.fn()}
-    platformStatuses={accountState.statuses}
-    platformStatusesLoaded={accountState.loaded}
-  />;
+  return <>
+    <output aria-label="账号服务状态">{accountState.available ? "可用" : "不可用"}</output>
+    <SearchControls
+      searchText="职场成长"
+      onSearchTextChange={vi.fn()}
+      filters={searchFilters}
+      onFiltersChange={vi.fn()}
+      running={false}
+      onStart={vi.fn()}
+      onCancel={vi.fn()}
+      platformStatuses={accountState.statuses}
+      platformStatusesLoaded={accountState.loaded}
+    />
+  </>;
 }
 
 function installAccountApi() {
@@ -100,6 +113,79 @@ describe("PlatformAccounts", () => {
 });
 
 describe("authenticated search platform availability", () => {
+  it("ignores an older successful poll after a newer poll fails", async () => {
+    vi.useFakeTimers();
+    const olderDouyin = deferred<"authenticated">();
+    const olderXiaohongshu = deferred<"authenticated">();
+    const getStatus = vi.fn()
+      .mockReturnValueOnce(olderDouyin.promise)
+      .mockReturnValueOnce(olderXiaohongshu.promise)
+      .mockRejectedValue(new Error("account IPC unavailable"));
+    Object.defineProperty(window, "radar", {
+      configurable: true,
+      value: {
+        accounts: {
+          getStatus,
+          openLogin: vi.fn(),
+          clearSession: vi.fn(),
+        },
+      },
+    });
+    render(<AccountAwareSearchControls />);
+
+    await act(async () => {
+      vi.advanceTimersByTime(2_000);
+      await Promise.resolve();
+    });
+    expect(screen.getByLabelText("账号服务状态")).toHaveTextContent(/^不可用$/);
+    expect(screen.getByLabelText("抖音")).toBeDisabled();
+
+    await act(async () => {
+      olderDouyin.resolve("authenticated");
+      olderXiaohongshu.resolve("authenticated");
+      await Promise.resolve();
+    });
+
+    expect(screen.getByLabelText("账号服务状态")).toHaveTextContent(/^不可用$/);
+    expect(screen.getByLabelText("抖音")).toBeDisabled();
+    expect(screen.getByLabelText("小红书")).toBeDisabled();
+  });
+
+  it("restores availability when a newer poll succeeds after a failure", async () => {
+    vi.useFakeTimers();
+    const recoveredDouyin = deferred<"authenticated">();
+    const recoveredXiaohongshu = deferred<"authenticated">();
+    const getStatus = vi.fn()
+      .mockRejectedValueOnce(new Error("account IPC unavailable"))
+      .mockRejectedValueOnce(new Error("account IPC unavailable"))
+      .mockReturnValueOnce(recoveredDouyin.promise)
+      .mockReturnValueOnce(recoveredXiaohongshu.promise);
+    Object.defineProperty(window, "radar", {
+      configurable: true,
+      value: {
+        accounts: {
+          getStatus,
+          openLogin: vi.fn(),
+          clearSession: vi.fn(),
+        },
+      },
+    });
+    render(<AccountAwareSearchControls />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByLabelText("账号服务状态")).toHaveTextContent(/^不可用$/);
+
+    await act(async () => {
+      vi.advanceTimersByTime(2_000);
+      recoveredDouyin.resolve("authenticated");
+      recoveredXiaohongshu.resolve("authenticated");
+      await Promise.resolve();
+    });
+
+    expect(screen.getByLabelText("账号服务状态")).toHaveTextContent(/^可用$/);
+    expect(screen.getByLabelText("抖音")).toBeEnabled();
+    expect(screen.getByLabelText("小红书")).toBeEnabled();
+  });
+
   it("clears stale authentication when a later account poll fails", async () => {
     vi.useFakeTimers();
     const getStatus = vi.fn()
