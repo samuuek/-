@@ -87,7 +87,6 @@ export class SearchService {
             }
 
             const record = next.value;
-            throwIfAborted(signal);
             this.repository.upsertVideo(record);
             scanned += 1;
             scannedForPlatform += 1;

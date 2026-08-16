@@ -197,6 +197,43 @@ describe("SearchService", () => {
     expect(summary).toMatchObject({ scanned: 0, matched: 0, cancelled: true });
   });
 
+  it("keeps a record yielded by an in-flight next call after cancellation", async () => {
+    const database = createRepository();
+    databases.push(database);
+    const controller = new AbortController();
+    let releaseNext!: () => void;
+    const nextStarted = new Promise<void>((resolve) => {
+      releaseNext = resolve;
+    });
+    const connector: PlatformConnector = {
+      platform: "douyin",
+      async checkLogin() {
+        return "authenticated";
+      },
+      async *search() {
+        releaseNext();
+        await new Promise<void>((resolve) => {
+          releaseNext = resolve;
+        });
+        yield qualifyingVideo;
+      },
+    };
+    const service = new SearchService([connector], database.repository);
+    const search = service.run(
+      { ...request, filters: { ...request.filters, platforms: ["douyin"] } },
+      controller.signal,
+    );
+
+    await nextStarted;
+    controller.abort();
+    releaseNext();
+
+    const summary = await search;
+
+    expect(summary).toMatchObject({ scanned: 1, matched: 1, cancelled: true });
+    expect(database.repository.listVideos({ limit: 10, offset: 0 })).toHaveLength(1);
+  });
+
   it("stops before starting the next platform when aborted", async () => {
     const database = createRepository();
     databases.push(database);
