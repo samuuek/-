@@ -1,6 +1,6 @@
 import { rm } from "node:fs/promises";
 import path from "node:path";
-import { chromium } from "playwright";
+import { chromium, type Page } from "playwright";
 import type { Platform } from "../../src/domain/video";
 import type {
   AccountStatus,
@@ -18,6 +18,7 @@ export interface PersistentBrowserContext {
   close(): Promise<void>;
   openLoginPage(url: string): Promise<void>;
   detectStatus?(platform: Platform): Promise<"authenticated" | "verification-required">;
+  newPage?(): Promise<Page>;
 }
 
 export interface PersistentContextLaunchOptions {
@@ -47,6 +48,7 @@ export const launchPlaywrightPersistentContext: PersistentContextLauncher = asyn
         ? "authenticated"
         : "verification-required";
     },
+    newPage: () => context.newPage(),
   };
 };
 
