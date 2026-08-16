@@ -395,6 +395,27 @@ describe("DouyinConnector", () => {
     expect(polls).toBe(0);
   });
 
+  it.each([
+    ["split Chinese verification wording", "安全", "验证技巧 搜索 视频 作者 点赞 1200"],
+    ["split Chinese unsupported wording", "页面", "不存在完美方案 搜索 视频 作者"],
+    ["plural unsupported pages wording", "", "UNSUPPORTED PAGES EXPLAINED 搜索 视频 作者"],
+    ["embedded English verification wording", "", "REVERIFY YOU ARE HUMANIZED LANGUAGE 搜索 视频 作者"],
+  ])("collects ordinary %s without polling or a typed pause", async (_caseName, title, text) => {
+    let polls = 0;
+    const page = fakePage({ title, text });
+    const { connector } = harness(page, new BrowserPolicy({ random: () => 0 }), {
+      pollForProgress: async () => {
+        polls += 1;
+      },
+    });
+
+    await expect(collect(connector, {
+      ...request,
+      filters: { ...request.filters, perPlatformLimit: 1 },
+    })).resolves.toMatchObject([{ platformVideoId: "7345678901234567890" }]);
+    expect(polls).toBe(0);
+  });
+
   it("pauses an official empty SPA shell after the bounded initial window", async () => {
     let polls = 0;
     const page = fakePage({ cards: [], title: "", text: "" });

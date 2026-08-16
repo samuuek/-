@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectPageState } from "./page-state";
+import { detectPageState, hasExplicitUnsupportedPageSignal } from "./page-state";
 
 describe("detectPageState", () => {
   it.each([
@@ -112,6 +112,42 @@ describe("detectPageState", () => {
       "content",
     ],
     [
+      "does not join title and body into a Chinese verification marker",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "安全",
+        text: "验证技巧 搜索 视频 作者 点赞 1200",
+      },
+      "content",
+    ],
+    [
+      "does not join title and body into an unsupported-page marker",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "页面",
+        text: "不存在完美方案 搜索 视频 作者",
+      },
+      "content",
+    ],
+    [
+      "does not classify plural unsupported pages as an unsupported page",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "",
+        text: "UNSUPPORTED PAGES EXPLAINED 搜索 视频 作者",
+      },
+      "content",
+    ],
+    [
+      "does not classify reverify and humanized as a verification page",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "",
+        text: "REVERIFY YOU ARE HUMANIZED LANGUAGE 搜索 视频 作者",
+      },
+      "content",
+    ],
+    [
       "an unrecognized page with no conservative content signal",
       {
         url: "https://example.invalid/unknown",
@@ -126,5 +162,12 @@ describe("detectPageState", () => {
 
   it("treats malformed page signals as unsupported instead of assuming content", () => {
     expect(detectPageState({ url: null, title: undefined, text: 42 } as never)).toBe("unsupported");
+  });
+
+  it.each([
+    ["title/body split Chinese phrase", "页面", "不存在完美方案 搜索 视频 作者"],
+    ["plural English phrase", "", "UNSUPPORTED PAGES EXPLAINED 搜索 视频 作者"],
+  ])("does not treat %s as an explicit unsupported-page signal", (_caseName, title, text) => {
+    expect(hasExplicitUnsupportedPageSignal({ title, text })).toBe(false);
   });
 });

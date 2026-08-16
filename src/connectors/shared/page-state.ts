@@ -6,10 +6,25 @@ export interface PageStateInput {
   text: string;
 }
 
-const VERIFICATION_SIGNAL = /请\s*完\s*成\s*验\s*证|安\s*全\s*验\s*证|验\s*证\s*码|captcha|verify\s+you\s+are\s+human|human\s+verification/;
-const LOGGED_OUT_SIGNAL = /请\s*(?:先\s*)?登\s*录|扫\s*码\s*登\s*录|登\s*录\s*后\s*(?:继\s*续|查\s*看|浏\s*览|使\s*用)|sign\s+in\s+to\s+continue|log\s+in\s+to\s+continue/;
-const EXPLICIT_UNSUPPORTED_SIGNAL = /暂\s*不\s*支\s*持|页\s*面\s*(?:不\s*存\s*在|已\s*升\s*级)|unsupported\s+page|page\s+not\s+supported/;
-const EMPTY_SIGNAL = /暂\s*无\s*(?:搜\s*索\s*)?结\s*果|未\s*找\s*到\s*(?:相\s*关\s*)?(?:内\s*容|结\s*果)|没\s*有\s*找\s*到\s*(?:相\s*关\s*)?(?:内\s*容|结\s*果)|no\s+results\s+found|nothing\s+found/;
+const TOKEN_START = "(?:^|[^\\p{L}\\p{N}_])";
+const TOKEN_END = "(?:$|[^\\p{L}\\p{N}_])";
+
+const VERIFICATION_SIGNAL = new RegExp(
+  `${TOKEN_START}(?:请\\s*完\\s*成\\s*验\\s*证|安\\s*全\\s*验\\s*证|验\\s*证\\s*码)(?:${TOKEN_END}|后)|${TOKEN_START}(?:captcha|verify\\s+you\\s+are\\s+human|human\\s+verification)${TOKEN_END}`,
+  "u",
+);
+const LOGGED_OUT_SIGNAL = new RegExp(
+  `${TOKEN_START}(?:请\\s*(?:先\\s*)?登\\s*录|扫\\s*码\\s*登\\s*录|登\\s*录\\s*后\\s*(?:继\\s*续|查\\s*看|浏\\s*览|使\\s*用)|sign\\s+in\\s+to\\s+continue|log\\s+in\\s+to\\s+continue)${TOKEN_END}`,
+  "u",
+);
+const EXPLICIT_UNSUPPORTED_SIGNAL = new RegExp(
+  `${TOKEN_START}(?:(?:当\\s*前\\s*)?页\\s*面\\s*(?:不\\s*存\\s*在|已\\s*升\\s*级|暂\\s*不\\s*支\\s*持)|暂\\s*不\\s*支\\s*持|unsupported\\s+page|page\\s+not\\s+supported)${TOKEN_END}`,
+  "u",
+);
+const EMPTY_SIGNAL = new RegExp(
+  `${TOKEN_START}(?:暂\\s*无\\s*(?:搜\\s*索\\s*)?结\\s*果|未\\s*找\\s*到\\s*(?:相\\s*关\\s*)?(?:内\\s*容|结\\s*果)|没\\s*有\\s*找\\s*到\\s*(?:相\\s*关\\s*)?(?:内\\s*容|结\\s*果)|no\\s+results\\s+found|nothing\\s+found)${TOKEN_END}`,
+  "u",
+);
 
 function normalizeSignalText(value: unknown): string {
   return typeof value === "string"
@@ -17,14 +32,21 @@ function normalizeSignalText(value: unknown): string {
     : "";
 }
 
-function searchableText(input: Pick<PageStateInput, "title" | "text">): string {
-  return `${normalizeSignalText(input.title)}\n${normalizeSignalText(input.text)}`;
+function fieldTexts(input: Pick<PageStateInput, "title" | "text">): string[] {
+  return [normalizeSignalText(input.title), normalizeSignalText(input.text)];
+}
+
+function hasSignal(
+  signal: RegExp,
+  input: Pick<PageStateInput, "title" | "text">,
+): boolean {
+  return fieldTexts(input).some((field) => signal.test(field));
 }
 
 export function hasExplicitUnsupportedPageSignal(
   input: Pick<PageStateInput, "title" | "text">,
 ): boolean {
-  return EXPLICIT_UNSUPPORTED_SIGNAL.test(searchableText(input));
+  return hasSignal(EXPLICIT_UNSUPPORTED_SIGNAL, input);
 }
 
 function pathname(url: string): string {
@@ -48,19 +70,20 @@ function isPlatformUrl(url: string): boolean {
 }
 
 export function detectPageState(input: PageStateInput): PageState {
-  const text = searchableText(input);
+  const fields = fieldTexts(input);
+  const text = fields.join("\n");
   const path = pathname(input.url);
 
   // Safety states take precedence so a mixed page never causes more automation.
   if (
-    VERIFICATION_SIGNAL.test(text)
+    hasSignal(VERIFICATION_SIGNAL, input)
     || /(?:^|\/)(?:captcha|verify|verification|security)(?:\/|$)/.test(path)
   ) {
     return "verification";
   }
 
   if (
-    LOGGED_OUT_SIGNAL.test(text)
+    hasSignal(LOGGED_OUT_SIGNAL, input)
     || /(?:^|\/)(?:login|signin|sign-in)(?:\/|$)/.test(path)
   ) {
     return "logged-out";
@@ -70,7 +93,7 @@ export function detectPageState(input: PageStateInput): PageState {
     return "unsupported";
   }
 
-  if (EMPTY_SIGNAL.test(text)) {
+  if (hasSignal(EMPTY_SIGNAL, input)) {
     return "empty";
   }
 
