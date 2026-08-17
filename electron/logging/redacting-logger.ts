@@ -40,7 +40,6 @@ export interface LogFields {
   errorCode?: LogErrorCode;
   counts?: LogCounts;
   durationMs?: number;
-  appVersion?: string;
   connectorVersion?: LogConnectorVersion;
 }
 
@@ -58,8 +57,6 @@ interface LoggerOptions {
 const KNOWN_EVENTS: ReadonlySet<string> = new Set(LOG_EVENTS);
 const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set(LOG_ERROR_CODES);
 const KNOWN_CONNECTOR_VERSIONS: ReadonlySet<string> = new Set(LOG_CONNECTOR_VERSIONS);
-const SAFE_APP_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:alpha|beta|rc)(?:\.(?:0|[1-9]\d*))?)?$/;
-const MAX_VERSION_LENGTH = 64;
 const COUNT_KEYS = new Set<LogCountKey>([
   "scanned", "matched", "results", "analyses", "trendingTopics", "trendingVideos",
   "topics", "videos", "processed", "succeeded", "failed", "total",
@@ -106,13 +103,6 @@ function normalizeFields(fields: LogFields | undefined): Record<string, unknown>
     if (Object.prototype.hasOwnProperty.call(fields, "durationMs")) {
       const durationMs = fields.durationMs;
       if (typeof durationMs === "number" && Number.isFinite(durationMs) && durationMs >= 0) normalized.durationMs = durationMs;
-    }
-    if (Object.prototype.hasOwnProperty.call(fields, "appVersion")) {
-      const appVersion = fields.appVersion;
-      const safeAppVersion = typeof appVersion === "string" && appVersion.length <= MAX_VERSION_LENGTH && SAFE_APP_VERSION.test(appVersion)
-        ? appVersion
-        : undefined;
-      if (safeAppVersion !== undefined) normalized.appVersion = safeAppVersion;
     }
     if (Object.prototype.hasOwnProperty.call(fields, "connectorVersion")) {
       const connectorVersion = knownString<LogConnectorVersion>(fields.connectorVersion, KNOWN_CONNECTOR_VERSIONS);

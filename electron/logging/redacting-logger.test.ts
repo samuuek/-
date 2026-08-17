@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createRedactingLogger } from "./redacting-logger";
+import { createRedactingLogger, type StructuredLogger } from "./redacting-logger";
+
+function callerCannotProvideAppVersion(logger: StructuredLogger) {
+  // @ts-expect-error Application version is not accepted from per-event fields.
+  logger.info("local-model-generation-started", { appVersion: "0.1.0" });
+}
+void callerCannotProvideAppVersion;
 
 function harness() {
   const lines: string[] = [];
@@ -83,7 +89,7 @@ describe("createRedactingLogger", () => {
     const { logger, record } = harness();
     logger.info("local-model-generation-completed", {
       platform: "xiaohongshu", counts: { scanned: 20, matched: 5 }, durationMs: 125,
-      connectorVersion: "xiaohongshu-visible-trending-v1", appVersion: "0.1.0", prompt: "must-not-appear", arbitrary: "drop-me",
+      connectorVersion: "xiaohongshu-visible-trending-v1", prompt: "must-not-appear", arbitrary: "drop-me",
     } as never);
 
     expect(record()).toEqual({
@@ -92,7 +98,7 @@ describe("createRedactingLogger", () => {
       event: "local-model-generation-completed",
       fields: {
         platform: "xiaohongshu", counts: { scanned: 20, matched: 5 }, durationMs: 125,
-        connectorVersion: "xiaohongshu-visible-trending-v1", appVersion: "0.1.0",
+        connectorVersion: "xiaohongshu-visible-trending-v1",
       },
     });
   });
@@ -104,7 +110,6 @@ describe("createRedactingLogger", () => {
       errorCode: "connector-timeout",
       counts: { scanned: 20, matched: 5, results: 5 },
       durationMs: 125.5,
-      appVersion: "0.1.0-beta.1",
       connectorVersion: "douyin-visible-trending-v1",
     });
     expect(record()).toMatchObject({ fields: {
@@ -112,7 +117,6 @@ describe("createRedactingLogger", () => {
       errorCode: "connector-timeout",
       counts: { scanned: 20, matched: 5, results: 5 },
       durationMs: 125.5,
-      appVersion: "0.1.0-beta.1",
       connectorVersion: "douyin-visible-trending-v1",
     } });
 
@@ -150,5 +154,15 @@ describe("createRedactingLogger", () => {
 
     expect(record()).toMatchObject({ event: "local-model-generation-failed", fields: {} });
     expect(JSON.stringify(record())).not.toMatch(/authorization-bearer-secret|bearersecrettoken|users-alice-private/);
+  });
+
+  it("drops an unregistered long numeric semver supplied through hostile per-event fields", () => {
+    const { logger, record } = harness();
+    const numericSecret = "123456789012345678.123456789012345678.123456789012345678";
+
+    logger.info("local-model-generation-started", { appVersion: numericSecret } as never);
+
+    expect(record()).toMatchObject({ event: "local-model-generation-started", fields: {} });
+    expect(JSON.stringify(record())).not.toContain(numericSecret);
   });
 });
