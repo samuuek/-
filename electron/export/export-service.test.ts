@@ -34,6 +34,8 @@ function harness(options: {
   historyAdd?: (entry: ExportHistoryEntry) => void;
   now?: () => Date;
   createSnapshotToken?: () => string;
+  maxSnapshots?: number;
+  scheduleSnapshotExpiry?: (callback: () => void, delayMs: number) => { cancel(): void; unref?(): void };
 } = {}) {
   const history: ExportHistoryEntry[] = [];
   const historyStore = {
@@ -49,6 +51,8 @@ function harness(options: {
     now: options.now ?? (() => new Date("2026-08-17T03:04:05.000Z")),
     createId: () => "11111111-1111-4111-8111-111111111111",
     createSnapshotToken: options.createSnapshotToken,
+    maxSnapshots: options.maxSnapshots,
+    scheduleSnapshotExpiry: options.scheduleSnapshotExpiry,
     ...(options.serializeWorkbook === undefined ? {} : { serializeWorkbook: options.serializeWorkbook }),
     ...(options.rename === undefined ? {} : { rename: options.rename }),
   };
@@ -217,6 +221,64 @@ describe("ExportService", () => {
     service.clearSnapshots();
     await expect(service.save({ ...selection, snapshotToken: second.snapshotToken }))
       .rejects.toMatchObject({ code: "snapshot-not-found" });
+  });
+
+  it("automatically releases an abandoned snapshot at its deadline using an unref'd expiry handle", async () => {
+    let expire!: () => void;
+    const cancel = vi.fn();
+    const unref = vi.fn();
+    const scheduleSnapshotExpiry = vi.fn((callback: () => void, delayMs: number) => {
+      expire = callback;
+      return { cancel, unref };
+    });
+    const { service } = harness({ scheduleSnapshotExpiry });
+    const preview = await service.preview(selection);
+
+    expect(scheduleSnapshotExpiry).toHaveBeenCalledWith(expect.any(Function), 300_000);
+    expect(unref).toHaveBeenCalledOnce();
+    expire();
+
+    await expect(service.save({ ...selection, snapshotToken: preview.snapshotToken }))
+      .rejects.toMatchObject({ code: "snapshot-not-found" });
+  });
+
+  it("strictly bounds retained snapshots and cancels the oldest expiry handle on eviction", async () => {
+    const tokens = [
+      "00000000-0000-4000-8000-000000000021",
+      "00000000-0000-4000-8000-000000000022",
+      "00000000-0000-4000-8000-000000000023",
+    ];
+    const handles = tokens.map(() => ({ cancel: vi.fn(), unref: vi.fn() }));
+    let scheduled = 0;
+    const { service } = harness({
+      maxSnapshots: 2,
+      createSnapshotToken: () => tokens.shift()!,
+      scheduleSnapshotExpiry: () => handles[scheduled++]!,
+    });
+    const first = await service.preview(selection);
+    const second = await service.preview(selection);
+    const third = await service.preview(selection);
+
+    expect(handles[0]!.cancel).toHaveBeenCalledOnce();
+    await expect(service.save({ ...selection, snapshotToken: first.snapshotToken }))
+      .rejects.toMatchObject({ code: "snapshot-not-found" });
+    await expect(service.save({ ...selection, snapshotToken: second.snapshotToken })).resolves.toMatchObject({ status: "cancelled" });
+    await expect(service.save({ ...selection, snapshotToken: third.snapshotToken })).resolves.toMatchObject({ status: "cancelled" });
+  });
+
+  it("prevents a late preview from committing after snapshot shutdown begins", async () => {
+    let resolveInput!: (input: ExportInput) => void;
+    const loadInput = () => new Promise<ExportInput>((resolve) => { resolveInput = resolve; });
+    const createSnapshotToken = vi.fn(() => "00000000-0000-4000-8000-000000000030");
+    const { service } = harness({ loadInput, createSnapshotToken });
+    const pending = service.preview(selection);
+
+    service.beginSnapshotShutdown();
+    resolveInput(exportFixture);
+
+    await expect(pending).rejects.toMatchObject({ code: "export-shutting-down" });
+    await expect(service.preview(selection)).rejects.toMatchObject({ code: "export-shutting-down" });
+    expect(createSnapshotToken).not.toHaveBeenCalled();
   });
 
   it("reports a saved file with a typed warning when history persistence fails", async () => {

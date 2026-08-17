@@ -31,7 +31,7 @@ const saveRequestSchema = z.object({
 
 interface Options {
   ipcMain: Pick<IpcMain, "handle">;
-  service: Pick<ExportService, "preview" | "save" | "listHistory" | "clearSnapshots">;
+  service: Pick<ExportService, "preview" | "save" | "listHistory" | "beginSnapshotShutdown" | "clearSnapshots">;
   isTrustedSender(event: IpcMainInvokeEvent): boolean;
 }
 
@@ -62,5 +62,10 @@ export function registerExportIpc({ ipcMain, service, isTrustedSender }: Options
     trusted(event); none(values); if (shuttingDown) throw new Error("Export is shutting down"); return service.listHistory();
   });
   const waitForIdle = async () => { await Promise.allSettled([...active]); };
-  return { waitForIdle, shutdown: async () => { shuttingDown = true; service.clearSnapshots(); await waitForIdle(); } };
+  return { waitForIdle, shutdown: async () => {
+    shuttingDown = true;
+    service.beginSnapshotShutdown();
+    await waitForIdle();
+    service.clearSnapshots();
+  } };
 }

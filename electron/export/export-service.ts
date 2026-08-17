@@ -49,7 +49,8 @@ export type ExportSaveErrorCode =
   | "empty-selection"
   | "snapshot-not-found"
   | "snapshot-expired"
-  | "snapshot-mismatch";
+  | "snapshot-mismatch"
+  | "export-shutting-down";
 
 export class ExportSaveError extends Error {
   override readonly name = "ExportSaveError";
@@ -69,6 +70,8 @@ interface ExportServiceOptions {
   createId?: () => string;
   createSnapshotToken?: () => string;
   snapshotTtlMs?: number;
+  maxSnapshots?: number;
+  scheduleSnapshotExpiry?: (callback: () => void, delayMs: number) => SnapshotExpiryHandle;
   serializeWorkbook?: (input: ExportInput, destination: string) => Promise<void>;
   rename?: (source: string, destination: string) => Promise<void>;
 }
@@ -78,10 +81,23 @@ interface ExportSnapshot {
   input: ExportInput;
   generatedAt: string;
   expiresAt: number;
+  expiryHandle: SnapshotExpiryHandle | null;
 }
+
+interface SnapshotExpiryHandle { cancel(): void; unref?(): void; }
 
 const SHEETS = ["搜索结果", "视频拆解", "搜索条件", "热门话题", "热门视频"] as const;
 const DEFAULT_SNAPSHOT_TTL_MS = 5 * 60 * 1_000;
+const DEFAULT_MAX_SNAPSHOTS = 8;
+
+function positiveInteger(value: number | undefined, fallback: number): number {
+  return Number.isSafeInteger(value) && value !== undefined && value > 0 ? value : fallback;
+}
+
+function scheduleSnapshotExpiry(callback: () => void, delayMs: number): SnapshotExpiryHandle {
+  const timer = setTimeout(callback, delayMs);
+  return { cancel: () => clearTimeout(timer), unref: () => timer.unref() };
+}
 
 function two(value: number): string { return String(value).padStart(2, "0"); }
 
@@ -122,22 +138,47 @@ function sameSelection(left: ExportSelection, right: ExportSelection): boolean {
 export class ExportService {
   readonly #options: ExportServiceOptions;
   readonly #snapshots = new Map<string, ExportSnapshot>();
+  #acceptingSnapshots = true;
 
   constructor(options: ExportServiceOptions) { this.#options = options; }
 
   async preview(selection: ExportSelection): Promise<ExportPreview> {
+    if (!this.#acceptingSnapshots) throw new ExportSaveError("export-shutting-down");
     const now = (this.#options.now ?? (() => new Date()))();
     this.#pruneExpiredSnapshots(now.getTime());
     const generatedAt = now.toISOString();
     const input = structuredClone(await this.#options.loadInput(selection, generatedAt));
+    if (!this.#acceptingSnapshots) throw new ExportSaveError("export-shutting-down");
+    const committedAt = (this.#options.now ?? (() => new Date()))().getTime();
+    this.#pruneExpiredSnapshots(committedAt);
+    const maxSnapshots = positiveInteger(this.#options.maxSnapshots, DEFAULT_MAX_SNAPSHOTS);
+    while (this.#snapshots.size >= maxSnapshots) {
+      const oldestToken = this.#snapshots.keys().next().value as string | undefined;
+      if (oldestToken === undefined) break;
+      this.#deleteSnapshot(oldestToken);
+    }
     const summary = counts(input);
-    const snapshotToken = (this.#options.createSnapshotToken ?? randomUUID)();
-    this.#snapshots.set(snapshotToken, {
+    let snapshotToken = "";
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const candidate = (this.#options.createSnapshotToken ?? randomUUID)();
+      if (!this.#snapshots.has(candidate)) { snapshotToken = candidate; break; }
+    }
+    if (snapshotToken === "") throw new Error("Could not allocate a unique export snapshot token");
+    const ttlMs = positiveInteger(this.#options.snapshotTtlMs, DEFAULT_SNAPSHOT_TTL_MS);
+    const snapshot: ExportSnapshot = {
       selection: copySelection(selection),
       input,
       generatedAt,
-      expiresAt: now.getTime() + (this.#options.snapshotTtlMs ?? DEFAULT_SNAPSHOT_TTL_MS),
-    });
+      expiresAt: committedAt + ttlMs,
+      expiryHandle: null,
+    };
+    this.#snapshots.set(snapshotToken, snapshot);
+    const expiryHandle = (this.#options.scheduleSnapshotExpiry ?? scheduleSnapshotExpiry)(
+      () => this.#deleteSnapshot(snapshotToken, false),
+      ttlMs,
+    );
+    snapshot.expiryHandle = expiryHandle;
+    expiryHandle.unref?.();
     return {
       scope: selection.scope,
       counts: summary,
@@ -151,12 +192,12 @@ export class ExportService {
     const now = (this.#options.now ?? (() => new Date()))();
     const snapshot = this.#snapshots.get(selection.snapshotToken);
     if (snapshot === undefined) throw new ExportSaveError("snapshot-not-found");
-    if (snapshot.expiresAt < now.getTime()) {
-      this.#snapshots.delete(selection.snapshotToken);
+    if (snapshot.expiresAt <= now.getTime()) {
+      this.#deleteSnapshot(selection.snapshotToken);
       throw new ExportSaveError("snapshot-expired");
     }
     if (!sameSelection(snapshot.selection, selection)) throw new ExportSaveError("snapshot-mismatch");
-    this.#snapshots.delete(selection.snapshotToken);
+    this.#deleteSnapshot(selection.snapshotToken);
     if (selection.scope === "selected-only" && selection.selectedVideoKeys.length === 0) {
       throw new ExportSaveError("empty-selection");
     }
@@ -215,11 +256,26 @@ export class ExportService {
 
   listHistory(): ExportHistoryEntry[] { return this.#options.historyStore.list(); }
 
-  clearSnapshots(): void { this.#snapshots.clear(); }
+  beginSnapshotShutdown(): void {
+    this.#acceptingSnapshots = false;
+    this.clearSnapshots();
+  }
+
+  clearSnapshots(): void {
+    for (const token of [...this.#snapshots.keys()]) this.#deleteSnapshot(token);
+  }
 
   #pruneExpiredSnapshots(now: number): void {
     for (const [token, snapshot] of this.#snapshots) {
-      if (snapshot.expiresAt < now) this.#snapshots.delete(token);
+      if (snapshot.expiresAt <= now) this.#deleteSnapshot(token);
     }
+  }
+
+  #deleteSnapshot(token: string, cancelExpiry = true): void {
+    const snapshot = this.#snapshots.get(token);
+    if (snapshot === undefined) return;
+    this.#snapshots.delete(token);
+    if (cancelExpiry) snapshot.expiryHandle?.cancel();
+    snapshot.expiryHandle = null;
   }
 }

@@ -18,6 +18,7 @@ function harness(trusted = true) {
     preview: vi.fn(async () => ({ scope: request.scope, counts: { results: 1, analyses: 0, trendingTopics: 0, trendingVideos: 0 }, sheets: ["搜索结果", "视频拆解", "搜索条件", "热门话题", "热门视频"] as ["搜索结果", "视频拆解", "搜索条件", "热门话题", "热门视频"], canSave: true, snapshotToken: saveRequest.snapshotToken })),
     save: vi.fn(async () => ({ status: "saved" as const, path: "C:\\Exports\\result.xlsx", recordCount: 1 })),
     listHistory: vi.fn(() => []),
+    beginSnapshotShutdown: vi.fn(),
     clearSnapshots: vi.fn(),
   };
   const lifecycle = registerExportIpc({
@@ -77,5 +78,28 @@ describe("registerExportIpc", () => {
     await expect(saving).resolves.toMatchObject({ status: "saved" });
     await expect(shuttingDown).resolves.toBeUndefined();
     expect(service.clearSnapshots).toHaveBeenCalledOnce();
+  });
+
+  it("blocks snapshot commits before draining a late preview and clears again after it settles", async () => {
+    const { service, lifecycle, invoke } = harness();
+    let resolvePreview!: () => void;
+    service.preview.mockImplementation(() => new Promise((resolve) => {
+      resolvePreview = () => resolve({
+        scope: request.scope, counts: { results: 1, analyses: 0, trendingTopics: 0, trendingVideos: 0 },
+        sheets: ["搜索结果", "视频拆解", "搜索条件", "热门话题", "热门视频"], canSave: true,
+        snapshotToken: saveRequest.snapshotToken,
+      });
+    }));
+    const previewing = invoke(EXPORT_CHANNELS.preview, request);
+
+    const shuttingDown = lifecycle.shutdown();
+    expect(service.beginSnapshotShutdown).toHaveBeenCalledOnce();
+    expect(service.clearSnapshots).not.toHaveBeenCalled();
+    resolvePreview();
+    await expect(previewing).resolves.toMatchObject({ canSave: true });
+    await shuttingDown;
+
+    expect(service.clearSnapshots).toHaveBeenCalledOnce();
+    expect(service.beginSnapshotShutdown.mock.invocationCallOrder[0]).toBeLessThan(service.clearSnapshots.mock.invocationCallOrder[0]!);
   });
 });
