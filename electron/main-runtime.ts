@@ -28,6 +28,7 @@ export interface ApplicationShutdownOptions {
   shutdownSearch(): Promise<void>;
   shutdownTrending(): Promise<void>;
   shutdownAnalysis(): Promise<void>;
+  shutdownExport?(): Promise<void>;
   closeSessions(): Promise<void>;
   closeDatabase(): void;
   quit(): void;
@@ -55,6 +56,7 @@ export function createApplicationShutdown(options: ApplicationShutdownOptions) {
     // Guard synchronous reentry while aborting analysis constructs the real drain.
     pending = Promise.resolve();
     const analysisShutdown = startCleanup(options.shutdownAnalysis);
+    const exportShutdown = startCleanup(options.shutdownExport ?? (() => Promise.resolve()));
     pending = (async () => {
       try {
         await options.shutdownSearch();
@@ -67,6 +69,7 @@ export function createApplicationShutdown(options: ApplicationShutdownOptions) {
         // Continue closing owned resources after a bounded trending cleanup failure.
       }
       await analysisShutdown;
+      await exportShutdown;
       try {
         await options.closeSessions();
       } catch {
@@ -88,6 +91,7 @@ export interface WindowCloseHandlerOptions {
   waitForSearchIdle(): Promise<void>;
   waitForTrendingIdle(): Promise<void>;
   shutdownAnalysis(): Promise<void>;
+  waitForExportIdle?(): Promise<void>;
   hasOpenWindows(): boolean;
   quit(): void;
 }
@@ -96,9 +100,11 @@ export function createWindowCloseHandler(options: WindowCloseHandlerOptions) {
   return async (): Promise<void> => {
     if (options.platform === "darwin") return;
     const analysisShutdown = startCleanup(options.shutdownAnalysis);
+    const exportIdle = startCleanup(options.waitForExportIdle ?? (() => Promise.resolve()));
     await options.waitForSearchIdle();
     await options.waitForTrendingIdle();
     await analysisShutdown;
+    await exportIdle;
     if (!options.hasOpenWindows()) options.quit();
   };
 }

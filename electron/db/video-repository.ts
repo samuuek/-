@@ -471,6 +471,22 @@ export class VideoRepository {
     return row?.id ?? null;
   }
 
+  findSearchJobRequest(jobId: string): CreateSearchJobInput | null {
+    const id = z.string().uuid().parse(jobId);
+    const row = this.database.prepare(`
+      SELECT query, hashtags_json, filters_json
+      FROM search_jobs
+      WHERE id = ?
+      LIMIT 1
+    `).get(id) as { query: string; hashtags_json: string; filters_json: string } | undefined;
+    if (row === undefined) return null;
+    return {
+      query: row.query,
+      hashtags: z.array(z.string().trim().min(1).max(100)).max(50).parse(JSON.parse(row.hashtags_json)),
+      filters: storedFiltersSchema.parse(JSON.parse(row.filters_json)),
+    };
+  }
+
   listVideos(query: ListVideosQuery): VideoRecord[] {
     if (!Number.isInteger(query.limit) || query.limit < 1) {
       throw new Error("limit must be a positive integer");

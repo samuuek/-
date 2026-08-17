@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, safeStorage } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, safeStorage } from "electron";
 import { access } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -41,6 +41,10 @@ import { TempMediaLease } from "./ai/temp-media-lease";
 import { shouldUseDeterministicMockRuntime } from "./runtime-mode";
 import { createWindowsExactChildTreeTerminator } from "./ai/windows-process-tree-terminator";
 import { createLocalAsrRuntime } from "./ai/local-asr-runtime";
+import { ExportRepository } from "./db/export-repository";
+import { ExportService } from "./export/export-service";
+import { createExportInputLoader } from "./export/export-data-source";
+import { registerExportIpc, type ExportIpcLifecycle } from "./ipc/export-ipc";
 
 const useMockConnectors = shouldUseDeterministicMockRuntime({
   isPackaged: app.isPackaged,
@@ -61,6 +65,7 @@ if (useMockConnectors && process.env.RADAR_E2E_DATA_DIR) {
 const database = openDatabase(path.join(app.getPath("userData"), "video-inspiration-radar.sqlite"));
 const repository = new VideoRepository(database);
 const trendingRepository = new TrendingRepository(database);
+const exportRepository = new ExportRepository(database);
 const rendererFilePath = path.join(__dirname, "..", "renderer", "index.html");
 const rendererUrl = app.isPackaged || useMockConnectors
   ? pathToFileURL(rendererFilePath).toString()
@@ -69,6 +74,7 @@ let applicationWindow: BrowserWindow | null = null;
 let searchIpcLifecycle: SearchIpcLifecycle | null = null;
 let trendingIpcLifecycle: TrendingIpcLifecycle | null = null;
 let analysisIpcLifecycle: AnalysisIpcLifecycle | null = null;
+let exportIpcLifecycle: ExportIpcLifecycle | null = null;
 let runtimeSessionManager: RuntimeSessionManager | null = null;
 
 function createWindow() {
@@ -215,6 +221,27 @@ void app.whenReady().then(async () => {
     repository,
     isTrustedSender: (event) => isTrustedApplicationFrame(event, applicationWindow, rendererUrl),
   });
+  const exportService = new ExportService({
+    loadInput: createExportInputLoader({ videoRepository: repository, trendingRepository }),
+    historyStore: exportRepository,
+    showSaveDialog: async (defaultFilename) => {
+      if (useMockConnectors && process.env.RADAR_E2E_DATA_DIR !== undefined) {
+        return { canceled: false, filePath: path.join(process.env.RADAR_E2E_DATA_DIR, defaultFilename) };
+      }
+      const options = {
+        title: "导出 Excel",
+        defaultPath: defaultFilename,
+        filters: [{ name: "Excel 工作簿", extensions: ["xlsx"] }],
+        properties: ["createDirectory", "showOverwriteConfirmation"] as Array<"createDirectory" | "showOverwriteConfirmation">,
+      };
+      return applicationWindow === null ? dialog.showSaveDialog(options) : dialog.showSaveDialog(applicationWindow, options);
+    },
+  });
+  exportIpcLifecycle = registerExportIpc({
+    ipcMain,
+    service: exportService,
+    isTrustedSender: (event) => isTrustedApplicationFrame(event, applicationWindow, rendererUrl),
+  });
   createWindow();
 
   app.on("activate", () => {
@@ -229,6 +256,7 @@ const handleAllWindowsClosed = createWindowCloseHandler({
   waitForSearchIdle: () => searchIpcLifecycle?.waitForIdle() ?? Promise.resolve(),
   waitForTrendingIdle: () => trendingIpcLifecycle?.waitForIdle() ?? Promise.resolve(),
   shutdownAnalysis: () => analysisIpcLifecycle?.shutdown() ?? Promise.resolve(),
+  waitForExportIdle: () => exportIpcLifecycle?.waitForIdle() ?? Promise.resolve(),
   hasOpenWindows: () => BrowserWindow.getAllWindows().length > 0,
   quit: () => app.quit(),
 });
@@ -241,6 +269,7 @@ const shutdownApplication = createApplicationShutdown({
   shutdownSearch: () => searchIpcLifecycle?.shutdown() ?? Promise.resolve(),
   shutdownTrending: () => trendingIpcLifecycle?.shutdown() ?? Promise.resolve(),
   shutdownAnalysis: () => analysisIpcLifecycle?.shutdown() ?? Promise.resolve(),
+  shutdownExport: () => exportIpcLifecycle?.shutdown() ?? Promise.resolve(),
   closeSessions: () => runtimeSessionManager?.closeAll() ?? Promise.resolve(),
   closeDatabase: () => database.close(),
   quit: () => app.quit(),

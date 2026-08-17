@@ -35,6 +35,12 @@ const ANALYSIS_CHANNELS = {
   progress: "radar:analysis:progress",
 } as const;
 
+const EXPORT_CHANNELS = {
+  preview: "radar:export:preview",
+  save: "radar:export:save",
+  history: "radar:export:history",
+} as const;
+
 const radarApi: RadarApi = {
   accounts: {
     getStatus: (platform) => ipcRenderer.invoke(ACCOUNT_CHANNELS.getStatus, platform),
@@ -77,6 +83,11 @@ const radarApi: RadarApi = {
       ipcRenderer.on(ANALYSIS_CHANNELS.progress, handler);
       return () => ipcRenderer.removeListener(ANALYSIS_CHANNELS.progress, handler);
     },
+  },
+  export: {
+    preview: (request) => ipcRenderer.invoke(EXPORT_CHANNELS.preview, request),
+    save: (request) => ipcRenderer.invoke(EXPORT_CHANNELS.save, request),
+    listHistory: () => ipcRenderer.invoke(EXPORT_CHANNELS.history),
   },
 };
 

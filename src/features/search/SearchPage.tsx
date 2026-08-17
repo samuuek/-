@@ -6,10 +6,12 @@ import { useSearchStore, type ResultSort } from "./search-store";
 import { usePlatformAccountStatuses } from "../settings/PlatformAccounts";
 import { SearchRecoveryNotice } from "./SearchRecoveryNotice";
 import { AnalysisPage } from "../analysis/AnalysisPage";
+import { ExportDialog } from "../export/ExportDialog";
 
 export function SearchPage({ initialSearchText = "", onSearchJobStarted }: { initialSearchText?: string; onSearchJobStarted?(jobId: string): void }) {
   const store = useSearchStore(initialSearchText, onSearchJobStarted);
   const [analysisTarget, setAnalysisTarget] = useState<VideoRecord | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
   const accountState = usePlatformAccountStatuses();
   const platformStatuses = accountState.statuses;
   const statusLabel = (status: typeof platformStatuses.douyin) => status === "authenticated"
@@ -65,7 +67,7 @@ export function SearchPage({ initialSearchText = "", onSearchJobStarted }: { ini
         <span>已选择 {store.selected.size} 条</span>
         <label>排序<select aria-label="排序" value={store.sort} onChange={(event) => store.setSort(event.target.value as ResultSort)}><option value="likes">点赞数</option><option value="followers">粉丝数</option><option value="ratio">赞粉比</option><option value="comments">评论数</option><option value="publishedAt">发布时间</option></select></label>
         <label>每页<select aria-label="每页数量" value={store.pageSize} onChange={(event) => store.setPageSize(Number(event.target.value))}><option value="10">10</option><option value="20">20</option><option value="50">50</option></select></label>
-        <button className="secondary-button" type="button" disabled={store.total === 0}>导出结果</button>
+        <button className="secondary-button" type="button" disabled={store.total === 0} onClick={() => setExportOpen(true)}>导出结果</button>
       </section>
 
       <ResultList
@@ -80,6 +82,12 @@ export function SearchPage({ initialSearchText = "", onSearchJobStarted }: { ini
         <span>第 {store.page} / {store.pageCount} 页</span>
         <button type="button" onClick={() => store.setPage(Math.min(store.pageCount, store.page + 1))} disabled={store.page === store.pageCount} aria-label="下一页">›</button>
       </nav>
+      <ExportDialog
+        open={exportOpen}
+        searchJobId={store.jobId ?? undefined}
+        selectedVideoKeys={[...store.selected]}
+        onClose={() => setExportOpen(false)}
+      />
     </div>
   );
 }

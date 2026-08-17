@@ -3,6 +3,7 @@ import { SearchPage } from "../features/search/SearchPage";
 import { PlatformAccounts } from "../features/settings/PlatformAccounts";
 import { LocalModelSettings } from "../features/settings/LocalModelSettings";
 import { TrendingPage } from "../features/trending/TrendingPage";
+import { ExportHistory } from "../features/export/ExportHistory";
 
 const navigationItems = [
   "热门发现",
@@ -14,7 +15,7 @@ const navigationItems = [
 ];
 
 export function App() {
-  const [page, setPage] = useState<"trending" | "search" | "settings">("search");
+  const [page, setPage] = useState<"trending" | "search" | "exports" | "settings">("search");
   const [searchSeed, setSearchSeed] = useState("");
   const [currentSearchJobId, setCurrentSearchJobId] = useState<string | undefined>();
   return (
@@ -26,13 +27,13 @@ export function App() {
         <nav aria-label="主导航">
           {navigationItems.map((item) => (
             <a
-              className={(page === "trending" && item === "热门发现") || (page === "search" && item === "主题搜索") || (page === "settings" && item === "平台与模型设置") ? "active" : undefined}
+              className={(page === "trending" && item === "热门发现") || (page === "search" && item === "主题搜索") || (page === "exports" && item === "导出记录") || (page === "settings" && item === "平台与模型设置") ? "active" : undefined}
               href="#"
               key={item}
               onClick={(event) => {
-                if (item !== "热门发现" && item !== "主题搜索" && item !== "平台与模型设置") return;
+                if (item !== "热门发现" && item !== "主题搜索" && item !== "导出记录" && item !== "平台与模型设置") return;
                 event.preventDefault();
-                setPage(item === "热门发现" ? "trending" : item === "主题搜索" ? "search" : "settings");
+                setPage(item === "热门发现" ? "trending" : item === "主题搜索" ? "search" : item === "导出记录" ? "exports" : "settings");
               }}
             >
               {item}
@@ -47,7 +48,8 @@ export function App() {
         </div>
         {page !== "trending" && (page === "search"
           ? <SearchPage initialSearchText={searchSeed} onSearchJobStarted={setCurrentSearchJobId} />
-          : <div className="settings-page"><PlatformAccounts /><LocalModelSettings /></div>)}
+          : page === "exports" ? <ExportHistory />
+            : <div className="settings-page"><PlatformAccounts /><LocalModelSettings /></div>)}
       </main>
     </div>
   );

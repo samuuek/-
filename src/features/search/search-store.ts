@@ -251,6 +251,7 @@ export function useSearchStore(initialSearchText = "", onSearchJobStarted?: (job
     setPage,
     pageCount,
     selected,
+    jobId,
     toggleSelected,
     running,
     progressText,

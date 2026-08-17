@@ -1,7 +1,8 @@
 import { test, expect, _electron as electron } from "@playwright/test";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
+import ExcelJS from "exceljs";
 import { quitElectronApp } from "./electron-quit";
 
 test("completes the mock acceptance workflow and restores persisted results", async ({}, testInfo) => {
@@ -30,6 +31,21 @@ test("completes the mock acceptance workflow and restores persisted results", as
     await expect(page.getByRole("article")).toHaveCount(20);
     await page.getByRole("button", { name: "下一页" }).click();
     await expect(page.getByRole("article")).toHaveCount(4);
+
+    await page.getByRole("button", { name: "导出结果" }).click();
+    await page.getByRole("radio", { name: "仅导出已选择" }).click();
+    await expect(page.getByText("1 条搜索结果")).toBeVisible();
+    await page.getByRole("button", { name: "保存 Excel" }).click();
+    await expect(page.getByText("已保存 1 条结果")).toBeVisible();
+    await expect.poll(() => readdirSync(userDataPath).find((name) => name.endsWith(".xlsx"))).not.toBeUndefined();
+    const exportedFilename = readdirSync(userDataPath).find((name) => name.endsWith(".xlsx"))!;
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.readFile(join(userDataPath, exportedFilename));
+    expect(workbook.worksheets.map((sheet) => sheet.name)).toEqual(["搜索结果", "视频拆解", "搜索条件", "热门话题", "热门视频"]);
+    await page.getByRole("button", { name: "关闭导出窗口" }).click();
+    await page.getByRole("link", { name: "导出记录" }).click();
+    await expect(page.getByText(exportedFilename, { exact: false })).toBeVisible();
+    await page.getByRole("link", { name: "主题搜索" }).click();
 
     await page.getByLabel("主题或 #话题").fill("第二次搜索 #取消验证");
     await page.getByRole("button", { name: "开始搜索" }).click();
