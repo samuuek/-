@@ -10,6 +10,10 @@ describe("assertReleasePackagePolicy", () => {
     "/node_modules/example/tests/helper.ts",
     "/dist/electron/main.js.map",
     "/dist/electron/mock-records.js",
+    "/node_modules/scheduler/unstable_mock.js",
+    "/node_modules/scheduler/cjs/scheduler-unstable_mock.development.js",
+    "/node_modules/scheduler/cjs/scheduler-unstable_mock.production.js",
+    "/node_modules/playwright-core/lib/tools/skills/playwright-cli/references/request-mocking.md",
   ])("rejects release development artifact %s", (entry) => {
     expect(() => assertReleasePackagePolicy([entry], () => "")).toThrow(/development artifact/i);
   });

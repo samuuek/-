@@ -16,6 +16,8 @@ files:
   - "!dist/electron/main-runtime.js"
   - "!dist/electron/runtime-mode.js"
   - "!node_modules/**/*.map"
+  - "!node_modules/**/*.md"
+  - "!node_modules/scheduler/**/*mock*"
   - "!node_modules/**/{test,tests,__tests__,spec,specs,fixture,fixtures}/**/*"
   - "!node_modules/**/*.{test,spec}.*"
   - package.json

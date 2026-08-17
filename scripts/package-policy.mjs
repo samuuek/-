@@ -1,4 +1,4 @@
-const DEVELOPMENT_ARTIFACT = /(?:^|\/)(?:e2e|test-results|tests?|specs?|fixtures?|__tests__)(?:\/|$)|\.(?:test|spec)\.[^/]+$|\.map$|(?:^|\/)mock-[^/]+$/i;
+const DEVELOPMENT_ARTIFACT = /(?:^|\/)(?:e2e|test-results|tests?|specs?|fixtures?|__tests__)(?:\/|$)|\.(?:test|spec)\.[^/]+$|\.map$|(?:^|\/)[^/]*mock[^/]*(?:\/|$)/i;
 const TEST_RUNTIME_MARKER = /--mock-connectors|RADAR_PACKAGED_E2E|MockConnector/;
 
 export function assertReleasePackagePolicy(entries, readText) {

@@ -6,7 +6,8 @@ import { quitElectronApp } from "./electron-quit";
 
 test.setTimeout(60_000);
 
-const executablePath = path.resolve("release", "win-unpacked", "视频灵感雷达.exe");
+const executablePath = process.env.RADAR_PACKAGED_RELEASE_EXECUTABLE
+  ?? path.resolve("release", "win-unpacked", "视频灵感雷达.exe");
 
 test("@packaged-release starts the production runtime and ignores fixture switches", async ({}, testInfo) => {
   expect(existsSync(executablePath), `Release executable is missing: ${executablePath}`).toBe(true);
@@ -26,6 +27,11 @@ test("@packaged-release starts the production runtime and ignores fixture switch
   try {
     const page = await app.firstWindow();
     await expect(page.getByRole("heading", { name: "找到下一条内容灵感" })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.radar.accounts.getStatus("douyin"))).toBe("logged-out");
+    await expect.poll(() => page.evaluate(() => window.radar.accounts.getStatus("xiaohongshu"))).toBe("logged-out");
+    await expect(page.getByLabel("平台登录状态")).toContainText("抖音 未登录");
+    await expect(page.getByLabel("平台登录状态")).toContainText("小红书 未登录");
+    await page.getByLabel("主题或 #话题").fill("攻击参数不应启用测试连接器");
     await expect(page.getByRole("button", { name: "开始搜索" })).toBeDisabled();
     expect(existsSync(path.join(appDataRoot, "video-inspiration-radar.sqlite"))).toBe(true);
     expect(existsSync(path.join(decoyDataRoot, "video-inspiration-radar.sqlite"))).toBe(false);
