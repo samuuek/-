@@ -59,6 +59,35 @@ function metadataStoreStub() {
 }
 
 describe("SessionManager platform isolation", () => {
+  it("isolates search and trending recovery pages by owner and expected route", async () => {
+    const manager = new SessionManager({
+      userDataDirectory: path.join("C:", "radar-data"),
+      credentialStore: metadataStoreStub(),
+      launchPersistentContext: vi.fn(async () => contextStub()),
+    });
+    const searchPage = recoveryPageStub();
+    const trendingPage = recoveryPageStub();
+
+    await manager.retainRecoveryPage("douyin", searchPage, { owner: "search", expectedRoute: "search" });
+    await manager.retainRecoveryPage("douyin", trendingPage, { owner: "trending", expectedRoute: "trending" });
+
+    expect(searchPage.close).not.toHaveBeenCalled();
+    expect(trendingPage.close).not.toHaveBeenCalled();
+    await expect(manager.focusRecoveryPage("douyin", {
+      owner: "trending", expectedRoute: "trending",
+    })).resolves.toBe("focused");
+    expect(trendingPage.bringToFront).toHaveBeenCalledTimes(2);
+    expect(searchPage.bringToFront).toHaveBeenCalledOnce();
+    await expect(manager.claimRecoveryPage("douyin", {
+      owner: "trending", expectedRoute: "search",
+    })).resolves.toBeNull();
+    await expect(manager.claimRecoveryPage("douyin", {
+      owner: "trending", expectedRoute: "trending",
+    })).resolves.toBe(trendingPage);
+    await expect(manager.claimRecoveryPage("douyin", {
+      owner: "search", expectedRoute: "search",
+    })).resolves.toBe(searchPage);
+  });
   it("retains, focuses, and atomically claims one live recovery page", async () => {
     const manager = new SessionManager({
       userDataDirectory: path.join("C:", "radar-data"),
@@ -281,6 +310,40 @@ describe("SessionManager platform isolation", () => {
     }
   });
 
+  it("bounds persistent-context launch and closes a context that arrives after the deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const launchGate = deferred<PersistentBrowserContext>();
+      const lateContext = contextStub();
+      const manager = new SessionManager({
+        userDataDirectory: path.join("C:", "radar-data"),
+        credentialStore: metadataStoreStub(),
+        launchPersistentContext: vi.fn(() => launchGate.promise),
+        pageOperationTimeoutMs: 30,
+      });
+      let outcome: unknown = "pending";
+      const opening = manager.openLogin("douyin").then(
+        (value) => { outcome = value; },
+        (error: unknown) => { outcome = error; },
+      );
+
+      await vi.advanceTimersByTimeAsync(30);
+      await flushMicrotasks();
+      const outcomeAtDeadline = outcome;
+      launchGate.resolve(lateContext);
+      await opening;
+      await flushMicrotasks();
+
+      expect(outcomeAtDeadline).toMatchObject({
+        name: "SessionPageOperationError", code: "page-operation-timeout",
+      });
+      expect(lateContext.close).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("marks persisted authentication expired when restart verification finds no auth cookie", async () => {
     const store = metadataStoreStub();
     await store.save({ platform: "douyin", status: "authenticated" });
@@ -307,6 +370,44 @@ describe("SessionManager platform isolation", () => {
     });
     expect(restoredContext.close).toHaveBeenCalledOnce();
     await expect(manager.getContext("douyin")).resolves.toBeNull();
+  });
+
+  it("bounds restored-session status detection and evicts the stuck context", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = metadataStoreStub();
+      await store.save({ platform: "douyin", status: "authenticated" });
+      const detectionGate = deferred<"authenticated" | "verification-required">();
+      const restoredContext = {
+        ...contextStub(),
+        detectStatus: vi.fn(() => detectionGate.promise),
+      };
+      const manager = new SessionManager({
+        userDataDirectory: path.join("C:", "radar-data"),
+        credentialStore: store,
+        launchPersistentContext: vi.fn(async () => restoredContext),
+        pageOperationTimeoutMs: 35,
+      });
+      let outcome: unknown = "pending";
+      const status = manager.getStatus("douyin").then(
+        (value) => { outcome = value; },
+        (error: unknown) => { outcome = error; },
+      );
+
+      await vi.advanceTimersByTimeAsync(35);
+      await flushMicrotasks();
+      const outcomeAtDeadline = outcome;
+      detectionGate.reject(new Error("late private detection failure"));
+      await status;
+      expect(outcomeAtDeadline).toMatchObject({
+        name: "SessionPageOperationError", code: "page-operation-timeout",
+      });
+      expect(restoredContext.close).toHaveBeenCalledOnce();
+      await flushMicrotasks();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("closes and evicts a restored context when status detection throws", async () => {

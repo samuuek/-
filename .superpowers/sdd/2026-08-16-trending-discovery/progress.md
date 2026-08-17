@@ -7,3 +7,4 @@ Baseline: 371/371 tests passing
 - Task 2: implementation complete — strict defaults, serial scope routing, selected-job local discovery, abort/pause partial snapshots, ordered migration 004, and reproducible snapshot persistence
 - Task 2 review fix round 1: complete — strict known-date windows, format-2 full candidate inputs plus algorithm version, honest format-1 compatibility, and post-save single terminal progress
 - Task 3: offline implementation complete — authenticated visible-page Douyin/Xiaohongshu adapters, synthetic sanitized fixtures, strict limits, stable deduplication, typed pauses, bounded hydration/no-progress/scroll, and shared lifecycle cleanup; live fixture replacement and limit-3 calibration are `NEEDS_USER_LOGIN`
+- Task 3 review fix round 1: complete — window-qualified Top N traversal, owner/route-isolated recovery pages, injectable absolute browser/session/page deadlines with late cleanup, and strict discovery-route allowlists

@@ -73,6 +73,59 @@ describe("connector page lifecycle", () => {
     await flushMicrotasks();
   });
 
+  it("times out newPage at an injected absolute deadline and boundedly closes a late page", async () => {
+    vi.useFakeTimers();
+    try {
+      const pendingPage = deferred<{ close(): Promise<void> }>();
+      const close = vi.fn(() => new Promise<void>(() => undefined));
+      const completion = openConnectorPage(
+        () => pendingPage.promise,
+        new AbortController().signal,
+        { operationTimeoutMs: 50, cleanupTimeoutMs: 25 },
+      );
+      const timeoutFailure = expect(completion).rejects.toMatchObject({
+        name: "ConnectorPageOperationError", code: "page-open-timeout",
+      });
+
+      await vi.advanceTimersByTimeAsync(49);
+      expect(close).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await timeoutFailure;
+      pendingPage.resolve({ close });
+      await flushMicrotasks();
+
+      expect(close).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(25);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("times out every pending connector operation and consumes its late rejection", async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = deferred<string>();
+      const completion = awaitConnectorAbortable(
+        () => pending.promise,
+        new AbortController().signal,
+        { timeoutMs: 40 },
+      );
+      const timeoutFailure = expect(completion).rejects.toMatchObject({
+        name: "ConnectorPageOperationError", code: "page-operation-timeout",
+      });
+
+      await vi.advanceTimersByTimeAsync(40);
+      await timeoutFailure;
+      pending.reject(new Error("late private dependency failure"));
+      await flushMicrotasks();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("bounds a stuck page close and clears its timeout after a normal close", async () => {
     vi.useFakeTimers();
     try {

@@ -1,4 +1,5 @@
 const DEFAULT_PAGE_CLOSE_TIMEOUT_MS = 2_000;
+const DEFAULT_PAGE_OPERATION_TIMEOUT_MS = 15_000;
 
 interface ClosableConnectorPage {
   close(): Promise<void>;
@@ -10,6 +11,11 @@ interface CloseConnectorPageOptions {
 
 interface OpenConnectorPageOptions {
   cleanupTimeoutMs?: number;
+  operationTimeoutMs?: number;
+}
+
+interface ConnectorOperationOptions {
+  timeoutMs?: number;
 }
 
 export type ConnectorPageCleanupCode = "page-close-failed" | "page-close-timeout";
@@ -18,6 +24,16 @@ export class ConnectorPageCleanupError extends Error {
   readonly name = "ConnectorPageCleanupError";
 
   constructor(readonly code: ConnectorPageCleanupCode) {
+    super(code);
+  }
+}
+
+export type ConnectorPageOperationCode = "page-operation-timeout" | "page-open-timeout";
+
+export class ConnectorPageOperationError extends Error {
+  readonly name = "ConnectorPageOperationError";
+
+  constructor(readonly code: ConnectorPageOperationCode) {
     super(code);
   }
 }
@@ -35,17 +51,24 @@ export function throwIfConnectorAborted(signal: AbortSignal): void {
 export function awaitConnectorAbortable<T>(
   operation: () => PromiseLike<T>,
   signal: AbortSignal,
+  options: ConnectorOperationOptions = {},
 ): Promise<T> {
   throwIfConnectorAborted(signal);
+  const timeoutMs = closeTimeoutMs(options.timeoutMs ?? DEFAULT_PAGE_OPERATION_TIMEOUT_MS);
   return new Promise<T>((resolve, reject) => {
     let completed = false;
     const complete = (settle: () => void) => {
       if (completed) return;
       completed = true;
+      clearTimeout(timeout);
       signal.removeEventListener("abort", onAbort);
       settle();
     };
     const onAbort = () => complete(() => reject(connectorAbortError()));
+    const timeout = setTimeout(
+      () => complete(() => reject(new ConnectorPageOperationError("page-operation-timeout"))),
+      timeoutMs,
+    );
     signal.addEventListener("abort", onAbort, { once: true });
     let pending: PromiseLike<T>;
     try {
@@ -99,30 +122,36 @@ export function openConnectorPage<T extends ClosableConnectorPage>(
 ): Promise<T> {
   throwIfConnectorAborted(signal);
   const pendingPage = Promise.resolve().then(createPage);
+  const operationTimeoutMs = closeTimeoutMs(options.operationTimeoutMs ?? DEFAULT_PAGE_OPERATION_TIMEOUT_MS);
   return new Promise<T>((resolve, reject) => {
     let completed = false;
-    let aborted = false;
+    let abandoned = false;
     const complete = (settle: () => void) => {
       if (completed) return;
       completed = true;
+      clearTimeout(timeout);
       signal.removeEventListener("abort", onAbort);
       settle();
     };
     const onAbort = () => {
-      aborted = true;
+      abandoned = true;
       complete(() => reject(connectorAbortError()));
     };
+    const timeout = setTimeout(() => {
+      abandoned = true;
+      complete(() => reject(new ConnectorPageOperationError("page-open-timeout")));
+    }, operationTimeoutMs);
     signal.addEventListener("abort", onAbort, { once: true });
     void pendingPage.then(
       (page) => {
-        if (aborted || signal.aborted) {
+        if (abandoned || signal.aborted) {
           void closeConnectorPage(page, { timeoutMs: options.cleanupTimeoutMs }).catch(() => undefined);
           return;
         }
         complete(() => resolve(page));
       },
       (error: unknown) => {
-        if (!aborted) complete(() => reject(error));
+        if (!abandoned) complete(() => reject(error));
       },
     );
   });

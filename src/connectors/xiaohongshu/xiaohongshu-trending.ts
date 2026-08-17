@@ -32,7 +32,7 @@ const MAX_POLL_ATTEMPTS = 20;
 const MAX_SCROLL_ADVANCES = 20;
 const MAX_NO_PROGRESS_ADVANCES = 5;
 
-type SessionDependency = Pick<SessionManager, "getContext" | "retainRecoveryPage">;
+type SessionDependency = Pick<SessionManager, "getContext" | "retainRecoveryPage" | "claimRecoveryPage">;
 type PolicyDependency = Pick<BrowserPolicy, "assertWithinLimit" | "navigateWithRetry" | "waitBeforeNext">;
 
 export interface XiaohongshuTrendingConnectorOptions {
@@ -79,6 +79,15 @@ function officialPage(url: string): boolean {
   }
 }
 
+function isDiscoveryRoute(url: string): boolean {
+  try {
+    const path = new URL(url).pathname.replace(/\/+$/, "") || "/";
+    return officialPage(url) && path === "/explore";
+  } catch {
+    return false;
+  }
+}
+
 function sanitizedPageUrl(url: string): string | null {
   try {
     if (!officialPage(url)) return null;
@@ -98,8 +107,30 @@ async function visibleState(page: Page, signal: AbortSignal): Promise<"content" 
   const shared = detectPageState({ url: page.url(), title, text });
   if (shared === "verification" || shared === "logged-out" || shared === "empty") return shared;
   if (hasExplicitUnsupportedPageSignal({ title, text })) return "unsupported";
+  if (!isDiscoveryRoute(page.url())) return "unsupported";
   if (/(?:热门|发现|推荐)/u.test(`${title} ${text}`) && /(?:视频|笔记|作者|点赞)/u.test(text)) return "content";
   return "transient";
+}
+
+function insideWindow(record: VideoRecord, request: TrendingRequest, reference: Date): boolean {
+  if (record.publishedAt === null) return false;
+  const publishedAt = Date.parse(record.publishedAt);
+  if (!Number.isFinite(publishedAt)) return false;
+  if (request.window === "custom") {
+    const startAt = Date.parse(request.startAt ?? "");
+    const endAt = Date.parse(request.endAt ?? "");
+    return Number.isFinite(startAt) && Number.isFinite(endAt)
+      && publishedAt >= startAt && publishedAt <= endAt;
+  }
+  const hours = request.window === "24h" ? 24 : request.window === "7d" ? 7 * 24 : 30 * 24;
+  const endAt = reference.getTime();
+  return publishedAt >= endAt - hours * 3_600_000 && publishedAt <= endAt;
+}
+
+interface CollectionResult {
+  records: VideoRecord[];
+  sawTraversableCard: boolean;
+  progressed: boolean;
 }
 
 function pause(state: "logged-out" | "verification" | "unsupported", pageUrl: string): ConnectorPauseError {
@@ -139,14 +170,21 @@ export class XiaohongshuTrendingConnector implements TrendingConnector {
     });
     if (context.newPage === undefined) throw pause("unsupported", DISCOVERY_URL);
 
+    const reference = this.now();
     let page: Page | null = null;
     let failed = false;
     try {
-      page = await openConnectorPage(() => context.newPage!(), signal);
-      await this.options.browserPolicy.navigateWithRetry(
-        async () => { await page!.goto(DISCOVERY_URL, { waitUntil: "domcontentloaded" }); },
-        signal,
-      );
+      const retained = await awaitAbortable(() => this.options.sessionManager.claimRecoveryPage("xiaohongshu", {
+        owner: "trending", expectedRoute: "trending",
+      }), signal);
+      page = retained as Page | null;
+      if (page === null) page = await openConnectorPage(() => context.newPage!(), signal);
+      if (retained === null) {
+        await this.options.browserPolicy.navigateWithRetry(
+          async () => { await page!.goto(DISCOVERY_URL, { waitUntil: "domcontentloaded" }); },
+          signal,
+        );
+      }
       const cards = page.locator(CARD_SELECTOR);
       const seen = new Set<string>();
       let yielded = 0;
@@ -156,9 +194,11 @@ export class XiaohongshuTrendingConnector implements TrendingConnector {
         const state = await visibleState(page, signal);
         if (state === "empty") return;
         if (state === "logged-out" || state === "verification" || state === "unsupported") throw pause(state, page.url());
-        const records = state === "content" ? await this.collect(cards, seen, request.limit - yielded, signal) : [];
-        if (records.length > 0) {
-          for (const record of records) {
+        const collection = state === "content"
+          ? await this.collect(cards, seen, request.limit - yielded, request, reference, signal)
+          : { records: [], sawTraversableCard: false, progressed: false };
+        if (collection.sawTraversableCard) {
+          for (const record of collection.records) {
             throwIfAborted(signal);
             this.options.browserPolicy.assertWithinLimit(yielded, request.limit);
             yielded += 1;
@@ -178,22 +218,24 @@ export class XiaohongshuTrendingConnector implements TrendingConnector {
         await this.options.browserPolicy.waitBeforeNext(signal);
         await awaitAbortable(() => page!.evaluate(() => window.scrollBy({ top: window.innerHeight, behavior: "smooth" })), signal);
         advances += 1;
-        let records: VideoRecord[] = [];
+        let collection: CollectionResult = { records: [], sawTraversableCard: false, progressed: false };
         for (let attempt = 0; attempt < this.postAdvancePollAttempts; attempt += 1) {
           const state = await visibleState(page, signal);
           if (state === "empty") return;
           if (state === "logged-out" || state === "verification" || state === "unsupported") throw pause(state, page.url());
-          if (state === "content") records = await this.collect(cards, seen, request.limit - yielded, signal);
-          if (records.length > 0) break;
+          if (state === "content") {
+            collection = await this.collect(cards, seen, request.limit - yielded, request, reference, signal);
+          }
+          if (collection.records.length > 0) break;
           if (attempt + 1 < this.postAdvancePollAttempts) await awaitAbortable(() => this.pollForProgress(signal), signal);
         }
-        if (records.length === 0) {
-          noProgress += 1;
+        if (collection.records.length === 0) {
+          noProgress = collection.progressed ? 0 : noProgress + 1;
           if (noProgress >= noProgressLimit) return;
           continue;
         }
         noProgress = 0;
-        for (const record of records) {
+        for (const record of collection.records) {
           throwIfAborted(signal);
           this.options.browserPolicy.assertWithinLimit(yielded, request.limit);
           yielded += 1;
@@ -205,7 +247,9 @@ export class XiaohongshuTrendingConnector implements TrendingConnector {
       if (page !== null && error instanceof ConnectorPauseError
         && (error.reason === "login-expired" || error.reason === "verification-required")) {
         try {
-          await this.options.sessionManager.retainRecoveryPage("xiaohongshu", page);
+          await this.options.sessionManager.retainRecoveryPage("xiaohongshu", page, {
+            owner: "trending", expectedRoute: "trending",
+          });
           page = null;
         } catch {
           // Keep the typed pause authoritative; final cleanup remains bounded.
@@ -221,17 +265,27 @@ export class XiaohongshuTrendingConnector implements TrendingConnector {
     }
   }
 
-  private async collect(cards: Locator, seen: Set<string>, remaining: number, signal: AbortSignal): Promise<VideoRecord[]> {
+  private async collect(
+    cards: Locator,
+    seen: Set<string>,
+    remaining: number,
+    request: TrendingRequest,
+    reference: Date,
+    signal: AbortSignal,
+  ): Promise<CollectionResult> {
     const records: VideoRecord[] = [];
+    let sawTraversableCard = false;
+    let progressed = false;
     const count = await awaitAbortable(() => cards.count(), signal);
     for (let index = 0; index < count && records.length < remaining; index += 1) {
       const card = cards.nth(index);
       if (!await awaitAbortable(() => card.isVisible(), signal)) continue;
       const snapshot = await awaitAbortable(() => card.evaluate(snapshotXiaohongshuSearchCard), signal);
-      if (classifyXiaohongshuContentType(snapshot.contentTypeMarker, snapshot.hasVideoEvidence) !== "video") continue;
+      const contentType = classifyXiaohongshuContentType(snapshot.contentTypeMarker, snapshot.hasVideoEvidence);
+      if (contentType === null) continue;
       let record: VideoRecord;
       try {
-        record = parseXiaohongshuSearchCard(snapshot, { now: this.now() });
+        record = parseXiaohongshuSearchCard(snapshot, { now: reference });
       } catch (error) {
         if (error instanceof XiaohongshuCardParseError) {
           throw new ConnectorPauseError("unsupported-page", {
@@ -243,8 +297,12 @@ export class XiaohongshuTrendingConnector implements TrendingConnector {
       const key = videoStableKey(record);
       if (seen.has(key)) continue;
       seen.add(key);
+      sawTraversableCard = true;
+      progressed = true;
+      if (contentType !== "video") continue;
+      if (!insideWindow(record, request, reference)) continue;
       records.push(record);
     }
-    return records;
+    return { records, sawTraversableCard, progressed };
   }
 }

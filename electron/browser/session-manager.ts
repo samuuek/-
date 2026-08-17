@@ -26,6 +26,15 @@ export interface PersistentBrowserContext {
 
 export type RecoveryPage = Pick<Page, "bringToFront" | "close" | "isClosed">;
 export type RecoveryWindowResult = "focused" | "opened-login";
+export type RecoveryPageOwner = "search" | "trending";
+export type RecoveryExpectedRoute = "search" | "trending";
+export interface RecoveryPageOptions {
+  owner: RecoveryPageOwner;
+  expectedRoute: RecoveryExpectedRoute;
+}
+interface RecoveryPageEntry extends RecoveryPageOptions {
+  page: RecoveryPage;
+}
 export type SessionPageOperationCode = "page-operation-failed" | "page-operation-timeout";
 
 export class SessionPageOperationError extends Error {
@@ -84,7 +93,7 @@ function pageOperationTimeoutMs(value: number | undefined): number {
 
 export class SessionManager {
   private readonly contexts = new Map<Platform, PersistentBrowserContext>();
-  private readonly recoveryPages = new Map<Platform, RecoveryPage>();
+  private readonly recoveryPages = new Map<string, RecoveryPageEntry>();
   private readonly operationTails = new Map<Platform, Promise<void>>();
   private readonly removeProfileDirectory: (profileDirectory: string) => Promise<void>;
   private readonly pageOperationTimeoutMs: number;
@@ -114,46 +123,57 @@ export class SessionManager {
     await this.enqueuePlatformOperation(platform, () => this.clearSessionUnlocked(platform));
   }
 
-  async retainRecoveryPage(platform: Platform, page: RecoveryPage): Promise<void> {
+  async retainRecoveryPage(
+    platform: Platform,
+    page: RecoveryPage,
+    recovery: RecoveryPageOptions = { owner: "search", expectedRoute: "search" },
+  ): Promise<void> {
     await this.enqueuePlatformOperation(platform, async () => {
-      const previous = this.recoveryPages.get(platform);
-      if (previous !== undefined && previous !== page) {
-        await closeConnectorPage(previous).catch(() => undefined);
+      const key = this.recoveryPageKey(platform, recovery.owner);
+      const previous = this.recoveryPages.get(key);
+      if (previous !== undefined && previous.page !== page) {
+        await closeConnectorPage(previous.page).catch(() => undefined);
       }
-      this.recoveryPages.set(platform, page);
+      this.recoveryPages.set(key, { page, ...recovery });
       await this.runPageOperation(() => page.bringToFront()).catch(() => undefined);
     });
   }
 
-  async focusRecoveryPage(platform: Platform): Promise<RecoveryWindowResult> {
+  async focusRecoveryPage(
+    platform: Platform,
+    recovery: RecoveryPageOptions = { owner: "search", expectedRoute: "search" },
+  ): Promise<RecoveryWindowResult> {
     return this.enqueuePlatformOperation(platform, async () => {
-      const page = this.recoveryPages.get(platform);
-      if (page !== undefined && !page.isClosed()) {
-        await this.runPageOperation(() => page.bringToFront());
+      const key = this.recoveryPageKey(platform, recovery.owner);
+      const entry = this.recoveryPages.get(key);
+      if (entry !== undefined && entry.expectedRoute === recovery.expectedRoute && !entry.page.isClosed()) {
+        await this.runPageOperation(() => entry.page.bringToFront());
         return "focused";
       }
-      if (page !== undefined) this.recoveryPages.delete(platform);
+      if (entry !== undefined && entry.page.isClosed()) this.recoveryPages.delete(key);
       await this.openLoginUnlocked(platform);
       return "opened-login";
     });
   }
 
-  async claimRecoveryPage(platform: Platform): Promise<RecoveryPage | null> {
+  async claimRecoveryPage(
+    platform: Platform,
+    recovery: RecoveryPageOptions = { owner: "search", expectedRoute: "search" },
+  ): Promise<RecoveryPage | null> {
     return this.enqueuePlatformOperation(platform, async () => {
-      const page = this.recoveryPages.get(platform);
-      if (page === undefined) return null;
-      this.recoveryPages.delete(platform);
-      if (page.isClosed()) return null;
-      return page;
+      const key = this.recoveryPageKey(platform, recovery.owner);
+      const entry = this.recoveryPages.get(key);
+      if (entry === undefined || entry.expectedRoute !== recovery.expectedRoute) return null;
+      this.recoveryPages.delete(key);
+      if (entry.page.isClosed()) return null;
+      return entry.page;
     });
   }
 
   async closeAll(): Promise<void> {
     await Promise.all((["douyin", "xiaohongshu"] as const).map((platform) => (
       this.enqueuePlatformOperation(platform, async () => {
-        const page = this.recoveryPages.get(platform);
-        this.recoveryPages.delete(platform);
-        if (page !== undefined) await closeConnectorPage(page).catch(() => undefined);
+        await this.closeRecoveryPages(platform);
         const context = this.contexts.get(platform);
         this.contexts.delete(platform);
         if (context !== undefined) await closeConnectorPage(context).catch(() => undefined);
@@ -165,7 +185,7 @@ export class SessionManager {
     const profileDirectory = this.profileDirectory(platform);
     let context = this.contexts.get(platform);
     if (context === undefined) {
-      context = await this.options.launchPersistentContext(profileDirectory, { headless: false });
+      context = await this.launchContext(profileDirectory);
       this.contexts.set(platform, context);
     }
     await this.runPageOperation(() => context.openLoginPage(loginUrls[platform]));
@@ -192,13 +212,15 @@ export class SessionManager {
     let context = this.contexts.get(platform);
     let restoredContext = false;
     if (currentStatus === "authenticated" && context === undefined) {
-      context = await this.options.launchPersistentContext(this.profileDirectory(platform), { headless: false });
+      context = await this.launchContext(this.profileDirectory(platform));
       this.contexts.set(platform, context);
       restoredContext = true;
     }
     let detected: "authenticated" | "verification-required" | undefined;
     try {
-      detected = await context?.detectStatus?.(platform);
+      detected = context?.detectStatus === undefined
+        ? undefined
+        : await this.runPageOperation(() => context!.detectStatus!(platform), true);
     } catch (error) {
       if (restoredContext && context !== undefined) {
         try {
@@ -241,9 +263,7 @@ export class SessionManager {
   }
 
   private async clearSessionUnlocked(platform: Platform): Promise<void> {
-    const recoveryPage = this.recoveryPages.get(platform);
-    this.recoveryPages.delete(platform);
-    if (recoveryPage !== undefined) await closeConnectorPage(recoveryPage).catch(() => undefined);
+    await this.closeRecoveryPages(platform);
     const context = this.contexts.get(platform);
     if (context !== undefined) {
       this.contexts.delete(platform);
@@ -267,7 +287,26 @@ export class SessionManager {
     await closeConnectorPage(context);
   }
 
-  private runPageOperation<T>(operation: () => PromiseLike<T>): Promise<T> {
+  private async launchContext(profileDirectory: string): Promise<PersistentBrowserContext> {
+    const pending = Promise.resolve().then(() => (
+      this.options.launchPersistentContext(profileDirectory, { headless: false })
+    ));
+    let abandoned = false;
+    void pending.then(
+      (context) => {
+        if (abandoned) void closeConnectorPage(context).catch(() => undefined);
+      },
+      () => undefined,
+    );
+    try {
+      return await this.runPageOperation(() => pending, true);
+    } catch (error) {
+      abandoned = true;
+      throw error;
+    }
+  }
+
+  private runPageOperation<T>(operation: () => PromiseLike<T>, preserveFailure = false): Promise<T> {
     const pending = Promise.resolve().then(operation);
     return new Promise<T>((resolve, reject) => {
       let completed = false;
@@ -283,7 +322,9 @@ export class SessionManager {
       );
       void pending.then(
         (value) => complete(() => resolve(value)),
-        () => complete(() => reject(new SessionPageOperationError("page-operation-failed"))),
+        (error: unknown) => complete(() => reject(
+          preserveFailure ? error : new SessionPageOperationError("page-operation-failed"),
+        )),
       );
     });
   }
@@ -301,5 +342,19 @@ export class SessionManager {
 
   private profileDirectory(platform: Platform): SessionMetadata["profileDirectory"] {
     return path.join(this.options.userDataDirectory, "sessions", platform);
+  }
+
+  private recoveryPageKey(platform: Platform, owner: RecoveryPageOwner): string {
+    return `${platform}:${owner}`;
+  }
+
+  private async closeRecoveryPages(platform: Platform): Promise<void> {
+    const entries = (["search", "trending"] as const)
+      .map((owner) => this.recoveryPages.get(this.recoveryPageKey(platform, owner)))
+      .filter((entry): entry is RecoveryPageEntry => entry !== undefined);
+    for (const owner of ["search", "trending"] as const) {
+      this.recoveryPages.delete(this.recoveryPageKey(platform, owner));
+    }
+    await Promise.all(entries.map((entry) => closeConnectorPage(entry.page).catch(() => undefined)));
   }
 }

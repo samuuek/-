@@ -115,6 +115,30 @@ describe("BrowserPolicy", () => {
     expect(timer.pendingCount()).toBe(0);
   });
 
+  it("applies an injected absolute deadline to each navigation attempt and consumes late failure", async () => {
+    vi.useFakeTimers();
+    try {
+      const timer = fakeTimer();
+      let rejectNavigation!: (error: unknown) => void;
+      const pendingNavigation = new Promise<void>((_resolve, reject) => { rejectNavigation = reject; });
+      const policy = new BrowserPolicy({ timer, operationTimeoutMs: 75 });
+      const completion = policy.navigateWithRetry(() => pendingNavigation, new AbortController().signal);
+      const timeoutFailure = expect(completion).rejects.toMatchObject({
+        name: "BrowserOperationTimeoutError", code: "navigation-attempt-timeout",
+      });
+
+      await vi.advanceTimersByTimeAsync(74);
+      expect(timer.pendingCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await timeoutFailure;
+      rejectNavigation(new Error("late private navigation failure"));
+      await Promise.resolve();
+      expect(timer.pendingCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["selector missing", "card parsing failed"])(
     "does not retry an ordinary %s error or schedule a backoff",
     async (message) => {
@@ -135,7 +159,7 @@ describe("BrowserPolicy", () => {
 
       await expect(rejection).resolves.toBe(issue);
       expect(navigate).toHaveBeenCalledOnce();
-      expect(timer.scheduledDelays).toEqual([]);
+      expect(timer.scheduledDelays).toEqual([15_000]);
     },
   );
 

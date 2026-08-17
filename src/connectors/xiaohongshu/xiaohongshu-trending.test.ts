@@ -4,6 +4,7 @@ import type { Page } from "playwright";
 import { describe, expect, it, vi } from "vitest";
 
 import { BrowserPolicy } from "../../../electron/browser/browser-policy";
+import type { RecoveryPage } from "../../../electron/browser/session-manager";
 import type { TrendingRequest } from "../../domain/trending";
 import type { VideoRecord } from "../../domain/video";
 import { parseXiaohongshuTrendingCard, XiaohongshuTrendingConnector } from "./xiaohongshu-trending";
@@ -16,14 +17,16 @@ function fixtureCards(): Element[] {
   return [...new DOMParser().parseFromString(html, "text/html").querySelectorAll('[data-testid="hot-note-item"]')];
 }
 
-function fakePage(options: { text?: string; cards?: Element[]; onScroll?: () => void } = {}) {
+function fakePage(options: { url?: string; text?: string; cards?: Element[]; onScroll?: () => void } = {}) {
   const cards = options.cards ?? fixtureCards();
   let scrollCount = 0;
   const page = {
-    url: vi.fn(() => "https://www.xiaohongshu.com/explore"),
+    url: vi.fn(() => options.url ?? "https://www.xiaohongshu.com/explore"),
     title: vi.fn(async () => "小红书发现"),
     goto: vi.fn(async () => undefined),
     close: vi.fn(async () => undefined),
+    bringToFront: vi.fn(async () => undefined),
+    isClosed: vi.fn(() => false),
     evaluate: vi.fn(async () => { scrollCount += 1; options.onScroll?.(); }),
     locator: vi.fn((selector: string) => selector === "body" ? {
       innerText: vi.fn(async () => options.text ?? "发现 视频 笔记 作者 点赞 评论 收藏"),
@@ -47,6 +50,7 @@ function harness(page = fakePage(), pollForProgress: (signal: AbortSignal) => Pr
       newPage: vi.fn(async () => page as unknown as Page),
     })),
     retainRecoveryPage: vi.fn(async () => undefined),
+    claimRecoveryPage: vi.fn(async (): Promise<RecoveryPage | null> => null),
   };
   const policy = new BrowserPolicy({ random: () => 0 });
   vi.spyOn(policy, "waitBeforeNext").mockResolvedValue(1_800);
@@ -110,6 +114,23 @@ describe("Xiaohongshu visible trending adapter", () => {
     expect(page.close).toHaveBeenCalledOnce();
   });
 
+  it("fills a 24-hour result from the sixth card when the first five visible cards are stale", async () => {
+    const template = fixtureCards()[0]!;
+    const cards = Array.from({ length: 6 }, (_, index) => {
+      const card = template.cloneNode(true) as Element;
+      card.querySelector('[data-field="note-link"]')!.setAttribute("href", `/explore/66c10000000000000000001${index}`);
+      card.querySelector('[data-field="published"]')!.textContent = [
+        "3天前", "3天前", "2026-08-17 09:30", "刚刚", "not-a-date", "30分钟前",
+      ][index]!;
+      return card;
+    });
+    const { connector } = harness(fakePage({ cards }));
+
+    await expect(collect(connector, { ...request, window: "24h" })).resolves.toMatchObject([
+      { platformVideoId: "66c100000000000000000015", publishedAt: "2026-08-16T09:30:00.000Z" },
+    ]);
+  });
+
   it("pauses immediately on login expiry and retains the visible page", async () => {
     const { connector, page, sessionManager } = harness(fakePage({ text: "请登录后继续浏览" }));
 
@@ -117,8 +138,33 @@ describe("Xiaohongshu visible trending adapter", () => {
       name: "ConnectorPauseError", reason: "login-expired",
       metadata: { platform: "xiaohongshu" },
     });
-    expect(sessionManager.retainRecoveryPage).toHaveBeenCalledWith("xiaohongshu", page);
+    expect(sessionManager.retainRecoveryPage).toHaveBeenCalledWith("xiaohongshu", page, {
+      owner: "trending", expectedRoute: "trending",
+    });
     expect(page.close).not.toHaveBeenCalled();
+  });
+
+  it("claims only the trending recovery page on retry and does not renavigate it", async () => {
+    const { connector, page, sessionManager } = harness();
+    sessionManager.claimRecoveryPage.mockResolvedValueOnce(page);
+
+    await expect(collect(connector)).resolves.toHaveLength(2);
+    expect(sessionManager.claimRecoveryPage).toHaveBeenCalledWith("xiaohongshu", {
+      owner: "trending", expectedRoute: "trending",
+    });
+    expect(page.goto).not.toHaveBeenCalled();
+    expect(page.close).toHaveBeenCalledOnce();
+  });
+
+  it("rejects an official non-discovery route after navigation but prioritizes login expiry", async () => {
+    const ordinary = harness(fakePage({ url: "https://www.xiaohongshu.com/user/profile/example" }));
+    await expect(collect(ordinary.connector)).rejects.toMatchObject({ reason: "unsupported-page" });
+
+    const loggedOut = harness(fakePage({
+      url: "https://www.xiaohongshu.com/user/profile/example",
+      text: "请登录后继续浏览",
+    }));
+    await expect(collect(loggedOut.connector)).rejects.toMatchObject({ reason: "login-expired" });
   });
 
   it("fails closed with a typed unsupported pause when a visible video card schema drifts", async () => {

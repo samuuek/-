@@ -31,3 +31,21 @@ Added bounded, authenticated-page trending adapters for Douyin and Xiaohongshu. 
 - Run an authenticated `limit=3` smoke for Douyin and Xiaohongshu.
 - Calibrate the current visible selectors and confirm which follower, comment, collection, and publication-time fields are actually visible on each platform. Keep unavailable fields `null`.
 - Manually confirm login-expired and verification pages retain the window and pause without further automated interaction.
+
+## Review fix round 1 — bounded, isolated discovery
+
+- Each adapter now filters null, invalid, future, and out-of-window publication times before counting or yielding Top N. Newly traversed stale cards count as bounded traversal progress, so eligible cards beyond a stale prefix remain reachable without weakening the hard scroll cap.
+- Recovery pages are isolated by `platform + owner` and matched against an expected route. Existing search callers default to `search`; trending explicitly retains, focuses, and claims only `trending` pages, then cleans them through the same bounded lifecycle.
+- Shared connector dependency reads and `newPage` now have injectable absolute deadlines. Late resolves/rejects are consumed, and a page arriving after timeout or abort is closed under its own bounded cleanup deadline.
+- Browser navigation applies an injectable absolute deadline to every retry attempt. Session profile launch, login-page operations, focus, and restored-session detection are bounded; late contexts are closed and per-platform queues are released.
+- After navigation, safety signals retain priority, then each adapter requires its exact normal discovery route (`/hot` or `/explore`). Other official routes fail closed with a typed unsupported-page pause.
+
+### Round 1 TDD and verification
+
+- RED: 10 expected failures across five files proved stale Top N counting, cross-owner recovery replacement, missing absolute deadlines, and missing discovery-route allowlists.
+- Additional traversal RED proved that new stale cards must reset bounded no-progress counting until an eligible card appears.
+- Focused GREEN: 5 files, 82 tests passed.
+- Search/trending/browser/session adjacent gate: 9 files, 261 tests passed.
+- Full-suite first run: 464/465 passed; only compiled database runtime exceeded its fixed 15-second nested-build timeout during concurrent work.
+- Isolated compiled database runtime rerun: 1/1 passed, nested build completed in 11.79 seconds.
+- `npm run typecheck`: passed after concurrent UI edits settled.

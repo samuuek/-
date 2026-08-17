@@ -49,7 +49,18 @@ export interface BrowserPolicyOptions {
   random?: () => number;
   timer?: BrowserPolicyTimer;
   isRetryableNavigationError?: NavigationErrorClassifier;
+  operationTimeoutMs?: number;
 }
+
+export class BrowserOperationTimeoutError extends Error {
+  readonly name = "BrowserOperationTimeoutError";
+
+  constructor(readonly code: "navigation-attempt-timeout") {
+    super(code);
+  }
+}
+
+const DEFAULT_BROWSER_OPERATION_TIMEOUT_MS = 15_000;
 
 const systemTimer: BrowserPolicyTimer = {
   setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
@@ -74,11 +85,17 @@ export class BrowserPolicy {
   private readonly random: () => number;
   private readonly timer: BrowserPolicyTimer;
   private readonly isRetryableNavigationError: NavigationErrorClassifier;
+  private readonly operationTimeoutMs: number;
 
   constructor(options: BrowserPolicyOptions = {}) {
     this.random = options.random ?? Math.random;
     this.timer = options.timer ?? systemTimer;
     this.isRetryableNavigationError = options.isRetryableNavigationError ?? (() => false);
+    this.operationTimeoutMs = Number.isSafeInteger(options.operationTimeoutMs)
+      && options.operationTimeoutMs !== undefined
+      && options.operationTimeoutMs >= 0
+      ? options.operationTimeoutMs
+      : DEFAULT_BROWSER_OPERATION_TIMEOUT_MS;
   }
 
   async waitBeforeNext(signal: AbortSignal): Promise<number> {
@@ -151,14 +168,20 @@ export class BrowserPolicy {
     throwIfAborted(signal);
     return new Promise<T>((resolve, reject) => {
       let completed = false;
+      let timeoutHandle: unknown;
       const onAbort = () => complete(() => reject(abortError()));
       const complete = (settle: () => void) => {
         if (completed) return;
         completed = true;
+        this.timer.clearTimeout(timeoutHandle);
         signal.removeEventListener("abort", onAbort);
         settle();
       };
       signal.addEventListener("abort", onAbort, { once: true });
+      timeoutHandle = this.timer.setTimeout(
+        () => complete(() => reject(new BrowserOperationTimeoutError("navigation-attempt-timeout"))),
+        this.operationTimeoutMs,
+      );
       void operation.then(
         (result) => complete(() => resolve(result)),
         (error: unknown) => complete(() => reject(error)),
