@@ -230,6 +230,8 @@ describe("App", () => {
       },
     }));
     expect(screen.getByRole("status")).toHaveTextContent("热门结果已更新");
+    await user.click(screen.getByRole("button", { name: "刷新热门" }));
+    expect(discover).toHaveBeenLastCalledWith({ ...frozenRequest, searchJobId: "00000000-0000-4000-8000-0000000000b2" });
   });
 
   it("opens platform account settings from the main navigation", async () => {

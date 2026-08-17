@@ -67,7 +67,7 @@ function installTrendingApi() {
     discover: vi.fn(async (request: TrendingRequest): Promise<TrendingStartResult> => ({
       status: "started",
       jobId: "00000000-0000-4000-8000-000000000002",
-      request: { ...defaultRequest, limit: request.limit },
+      request: { ...request },
     } as TrendingStartResult)),
     cancel: vi.fn(async () => ({ cancelled: true })),
     latest: vi.fn(async (request: TrendingRequest): Promise<TrendingSnapshot | null> => snapshot(request.limit)),
@@ -187,6 +187,36 @@ describe("TrendingPage", () => {
     view.rerender(<TrendingPage currentSearchJobId="search-B" onSearchTopic={() => undefined} />);
 
     expect(trending.latest.mock.calls.some(([candidate]) => candidate.searchJobId === "search-B")).toBe(false);
+  });
+
+  it("refreshes the current-topic context after the active discovery reaches a terminal state", async () => {
+    const { trending, emit } = installTrendingApi();
+    trending.latest.mockResolvedValue(null);
+    const user = userEvent.setup();
+    const view = render(<TrendingPage currentSearchJobId="search-A" onSearchTopic={() => undefined} />);
+    await waitFor(() => expect(trending.latest).toHaveBeenCalled());
+    await user.selectOptions(screen.getByLabelText("热门范围"), "current-topic");
+    await user.click(screen.getByRole("button", { name: "刷新热门" }));
+    const requestA = {
+      scope: "current-topic" as const,
+      window: "7d" as const,
+      startAt: null,
+      endAt: null,
+      limit: 5 as const,
+      searchJobId: "search-A",
+    };
+    emit({
+      jobId: "00000000-0000-4000-8000-000000000002",
+      request: requestA,
+      progress: { platform: null, phase: "completed", collected: 0 },
+      snapshot: { ...snapshot(5), request: requestA },
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "刷新热门" })).toBeVisible());
+
+    view.rerender(<TrendingPage currentSearchJobId="search-B" onSearchTopic={() => undefined} />);
+    await user.click(screen.getByRole("button", { name: "刷新热门" }));
+
+    expect(trending.discover).toHaveBeenLastCalledWith({ ...requestA, searchJobId: "search-B" });
   });
 
   it("validates both custom dates and their order before discovery", async () => {

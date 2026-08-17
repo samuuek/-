@@ -55,3 +55,9 @@ Live Douyin/Xiaohongshu selector calibration, authenticated `limit=3` smoke test
 - Live three-record smoke remains `NEEDS_USER_LOGIN`: it starts the public `limit=5` iterator, actively returns after three records, and checks cleanup. It does not add a private `limit=3` schema value, and no real external run is claimed.
 - Pre-integration verification: focused IPC/UI/App 21/21 passed. After the parallel local-model module reconnected its shared API, focused Trending/mock 23/23, full Vitest 37 files/500 tests, typecheck, production build, compiled SQLite runtime 1/1, focused Trending E2E 1/1, and full Electron E2E 3/3 all passed.
 - The first integrated E2E run exposed a deterministic-fixture defect: records and the ranking service sampled `Date.now()` separately, putting one boundary record just in the future and leaving only nine seven-day topics. A pure RED test now proves the fixture has no future record and yields at least ten unique default-window topics; the runtime shares one mock reference time with the ranking service.
+
+## Review fix round 3 — refresh idle topic context
+
+- The current-topic search job ID is frozen only while a trending request is active. Once that request reaches a terminal or error state, the idle page synchronizes to the newest completed search job without requiring the user to switch the scope away and back.
+- RED reproduced search A completing, search B becoming current, and the next direct refresh incorrectly sending A. Focused page and app regressions now cover both directions: prop B cannot alter active request A, while the first refresh after A terminates sends B.
+- Verification after the concurrent local-model review fix landed: focused Trending page/App 17/17, full Vitest 37 files/510 tests, typecheck, production build, compiled SQLite runtime 1/1, and all 3 Electron E2E workflows passed.

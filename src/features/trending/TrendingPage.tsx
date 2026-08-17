@@ -56,6 +56,10 @@ export function TrendingPage({ onSearchTopic, currentSearchJobId }: TrendingPage
   const starting = useRef(false);
   const pendingProgress = useRef(new Map<string, Parameters<NonNullable<typeof bridge>["onProgress"]>[0] extends (event: infer T) => void ? T : never>());
 
+  useEffect(() => {
+    if (activeRequest.current === null) setTopicSearchJobId(currentSearchJobId);
+  }, [currentSearchJobId, running]);
+
   const request = useMemo<TrendingRequest>(() => ({
     scope,
     window: windowOption,
