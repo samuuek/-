@@ -70,6 +70,34 @@ describe("ModelRuntime", () => {
     });
   });
 
+  it("accepts the real Ollama tag shape but exposes only allowlisted model metadata", async () => {
+    const fetch = vi.fn().mockImplementation(async () => jsonResponse({ models: [{
+      name: "qwen2.5:3b",
+      model: "qwen2.5:3b",
+      modified_at: "2026-08-16T00:00:00.000Z",
+      size: 2_100_000_000,
+      digest: "sha256:public-digest",
+      details: { format: "gguf", family: "qwen2", parameter_size: "3B", quantization_level: "Q4_K_M" },
+      malicious: { secret: "must-not-cross-the-bridge" },
+    }] }));
+    const runtime = new ModelRuntime({ endpoint, fetch });
+
+    await expect(runtime.listModels()).resolves.toEqual([{
+      name: "qwen2.5:3b",
+      estimatedSizeBytes: 2_100_000_000,
+      modifiedAt: "2026-08-16T00:00:00.000Z",
+    }]);
+    expect(JSON.stringify(await runtime.listModels())).not.toContain("malicious");
+    expect(JSON.stringify(await runtime.listModels())).not.toContain("digest");
+  });
+
+  it("rejects Ollama tag entries missing required modification metadata", async () => {
+    const runtime = new ModelRuntime({ endpoint, fetch: vi.fn().mockResolvedValue(jsonResponse({
+      models: [{ name: "qwen2.5:3b", size: 2_100_000_000 }],
+    })) });
+    await expect(runtime.listModels()).rejects.toBeInstanceOf(ModelResponseError);
+  });
+
   it("turns invalid response JSON into a typed error", async () => {
     const runtime = new ModelRuntime({
       endpoint,

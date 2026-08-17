@@ -69,4 +69,44 @@ describe("LocalModelSettings", () => {
     });
     expect(screen.getByText("运行正常")).toBeVisible();
   });
+
+  it.each([
+    ["not-installed", "尚未安装"],
+    ["stopped", "服务未运行"],
+    ["error", "模型配置异常"],
+  ] as const)("preserves the %s health state when model listing fails", async (state, label) => {
+    Object.defineProperty(window, "radar", {
+      configurable: true,
+      value: { analysis: {
+        health: vi.fn(async () => ({
+          status: { state, selectedModel: "qwen2.5:3b" },
+          configuration: { endpoint: "http://127.0.0.1:11434", selectedModel: "qwen2.5:3b", storageDirectory: "models" },
+        })),
+        models: vi.fn(async () => { throw new Error("tags unavailable"); }),
+        generate: vi.fn(),
+        cancel: vi.fn(),
+      } },
+    });
+    render(<LocalModelSettings />);
+
+    expect(await screen.findByText(label)).toBeVisible();
+    expect(screen.getByRole("button", { name: "检查环境" })).toBeEnabled();
+    expect(screen.getByText("暂无数据")).toBeVisible();
+  });
+
+  it("keeps environment retry enabled when the health request fails but the bridge exists", async () => {
+    Object.defineProperty(window, "radar", {
+      configurable: true,
+      value: { analysis: {
+        health: vi.fn(async () => { throw new Error("health unavailable"); }),
+        models: vi.fn(async () => []),
+        generate: vi.fn(),
+        cancel: vi.fn(),
+      } },
+    });
+    render(<LocalModelSettings />);
+
+    expect(await screen.findByText("模型服务不可用")).toBeVisible();
+    expect(screen.getByRole("button", { name: "检查环境" })).toBeEnabled();
+  });
 });

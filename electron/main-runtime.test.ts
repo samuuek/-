@@ -67,6 +67,7 @@ describe("initializePlatformRuntime", () => {
     const shutdown = createApplicationShutdown({
       shutdownSearch: async () => { order.push("search"); },
       shutdownTrending: async () => { order.push("trending"); },
+      shutdownAnalysis: async () => { order.push("analysis"); },
       closeSessions: async () => { order.push("sessions"); },
       closeDatabase: () => { order.push("database"); },
       quit: () => { order.push("quit"); },
@@ -80,12 +81,12 @@ describe("initializePlatformRuntime", () => {
 
     expect(firstEvent.preventDefault).toHaveBeenCalledOnce();
     expect(repeatedEvent.preventDefault).toHaveBeenCalledOnce();
-    expect(order).toEqual(["search", "trending", "sessions", "database", "quit"]);
+    expect(order).toEqual(["search", "trending", "analysis", "sessions", "database", "quit"]);
 
     const recursiveEvent = { preventDefault: vi.fn() };
     await shutdown(recursiveEvent);
     expect(recursiveEvent.preventDefault).not.toHaveBeenCalled();
-    expect(order).toEqual(["search", "trending", "sessions", "database", "quit"]);
+    expect(order).toEqual(["search", "trending", "analysis", "sessions", "database", "quit"]);
   });
 
   it("waits for an active search to finish before quitting after the last Windows window closes", async () => {
@@ -97,6 +98,7 @@ describe("initializePlatformRuntime", () => {
       platform: "win32",
       waitForSearchIdle: () => searchIdle,
       waitForTrendingIdle: async () => { order.push("trending-idle"); },
+      waitForAnalysisIdle: async () => { order.push("analysis-idle"); },
       hasOpenWindows: () => false,
       quit,
     });
@@ -106,7 +108,21 @@ describe("initializePlatformRuntime", () => {
     releaseSearch();
     await closing;
 
-    expect(order).toEqual(["trending-idle"]);
+    expect(order).toEqual(["trending-idle", "analysis-idle"]);
     expect(quit).toHaveBeenCalledOnce();
+  });
+
+  it("continues shutdown after an analysis lifecycle failure", async () => {
+    const order: string[] = [];
+    const shutdown = createApplicationShutdown({
+      shutdownSearch: async () => { order.push("search"); },
+      shutdownTrending: async () => { order.push("trending"); },
+      shutdownAnalysis: async () => { order.push("analysis"); throw new Error("analysis drain failed"); },
+      closeSessions: async () => { order.push("sessions"); },
+      closeDatabase: () => { order.push("database"); },
+      quit: () => { order.push("quit"); },
+    });
+    await shutdown({ preventDefault: vi.fn() });
+    expect(order).toEqual(["search", "trending", "analysis", "sessions", "database", "quit"]);
   });
 });

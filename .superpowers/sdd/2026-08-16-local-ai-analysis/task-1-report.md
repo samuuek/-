@@ -33,3 +33,21 @@ Implemented a loopback-only Ollama-compatible model runtime, strict single-task 
 
 - No ASR, transcript acquisition, temporary media, analysis schema/service, or analysis workflow was added.
 - No software or model was downloaded or started.
+
+## Review fix round 1
+
+- `/api/tags` now accepts official Ollama model objects with additional fields while requiring valid `name`, `size`, and `modified_at`. Only the three allowlisted renderer fields are mapped out; digest, details, and arbitrary fields cannot cross the runtime boundary.
+- Model health and model-list requests update independently. A failed tag listing no longer erases `not-installed`, `stopped`, or `error`, and any bridge-backed environment check remains retryable. A missing bridge still disables the action.
+- Generation and cancellation IPC require exactly one argument and reject missing or extra positional values after checking the trusted sender.
+- Analysis IPC now owns an idempotent lifecycle. Shutdown blocks new work, aborts the active generation, and drains its exact settlement promise without letting an older terminal clear newer state.
+- Windows last-window handling waits for analysis work consistently with search and trending. Before-quit shutdown drains analysis before browser sessions and the database, while preserving cleanup if the analysis drain fails.
+
+### Round 1 TDD evidence
+
+- Initial focused RED: 4 files, 12 expected failures / 26 passes.
+- Focused GREEN: 4 files, 38 tests passed.
+- TypeScript typecheck: passed.
+- Full workspace Vitest: 37 files, 510 tests passed.
+- Production build: passed.
+- Compiled database runtime: 1 file, 1 test passed.
+- Electron E2E: 3 workflows passed in 18.7 seconds.

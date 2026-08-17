@@ -31,7 +31,7 @@ import { DouyinTrendingConnector } from "../src/connectors/douyin/douyin-trendin
 import { XiaohongshuTrendingConnector } from "../src/connectors/xiaohongshu/xiaohongshu-trending";
 import { TrendingService } from "../src/services/trending-service";
 import { ModelRuntime } from "./ai/model-runtime";
-import { registerAnalysisIpc } from "./ipc/analysis-ipc";
+import { registerAnalysisIpc, type AnalysisIpcLifecycle } from "./ipc/analysis-ipc";
 import { createMockRecords } from "./mock-records";
 
 const useMockConnectors = process.argv.includes("--mock-connectors");
@@ -56,6 +56,7 @@ const rendererUrl = app.isPackaged || useMockConnectors
 let applicationWindow: BrowserWindow | null = null;
 let searchIpcLifecycle: SearchIpcLifecycle | null = null;
 let trendingIpcLifecycle: TrendingIpcLifecycle | null = null;
+let analysisIpcLifecycle: AnalysisIpcLifecycle | null = null;
 let runtimeSessionManager: RuntimeSessionManager | null = null;
 
 function createWindow() {
@@ -179,7 +180,7 @@ void app.whenReady().then(() => {
       }
     },
   });
-  registerAnalysisIpc({
+  analysisIpcLifecycle = registerAnalysisIpc({
     ipcMain,
     runtime: modelRuntime,
     isTrustedSender: (event) => isTrustedApplicationFrame(event, applicationWindow, rendererUrl),
@@ -197,6 +198,7 @@ const handleAllWindowsClosed = createWindowCloseHandler({
   platform: process.platform,
   waitForSearchIdle: () => searchIpcLifecycle?.waitForIdle() ?? Promise.resolve(),
   waitForTrendingIdle: () => trendingIpcLifecycle?.waitForIdle() ?? Promise.resolve(),
+  waitForAnalysisIdle: () => analysisIpcLifecycle?.waitForIdle() ?? Promise.resolve(),
   hasOpenWindows: () => BrowserWindow.getAllWindows().length > 0,
   quit: () => app.quit(),
 });
@@ -208,6 +210,7 @@ app.on("window-all-closed", () => {
 const shutdownApplication = createApplicationShutdown({
   shutdownSearch: () => searchIpcLifecycle?.shutdown() ?? Promise.resolve(),
   shutdownTrending: () => trendingIpcLifecycle?.shutdown() ?? Promise.resolve(),
+  shutdownAnalysis: () => analysisIpcLifecycle?.shutdown() ?? Promise.resolve(),
   closeSessions: () => runtimeSessionManager?.closeAll() ?? Promise.resolve(),
   closeDatabase: () => database.close(),
   quit: () => app.quit(),

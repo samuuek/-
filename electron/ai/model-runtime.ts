@@ -47,8 +47,8 @@ const modelsResponseSchema = z.object({
   models: z.array(z.object({
     name: z.string().min(1),
     size: z.number().nonnegative(),
-    modified_at: z.string().nullable().optional(),
-  }).strict()),
+    modified_at: z.string().min(1),
+  }).passthrough()),
 }).strict();
 
 const generationResponseSchema = z.object({
@@ -201,7 +201,7 @@ export class ModelRuntime {
       return parsed.data.models.map((model) => ({
         name: model.name,
         estimatedSizeBytes: model.size,
-        modifiedAt: model.modified_at ?? null,
+        modifiedAt: model.modified_at,
       }));
     } catch (error) {
       if (controller.signal.aborted) throw controller.signal.reason;

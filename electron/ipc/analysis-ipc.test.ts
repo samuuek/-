@@ -12,9 +12,9 @@ function harness(trusted = true) {
     generate: vi.fn(async () => ({ model: "qwen2.5:3b", response: "{}" })),
     cancel: vi.fn(() => true),
   };
-  registerAnalysisIpc({ ipcMain: ipcMain as never, runtime, isTrustedSender: () => trusted });
+  const lifecycle = registerAnalysisIpc({ ipcMain: ipcMain as never, runtime, isTrustedSender: () => trusted });
   const invoke = (channel: string, ...args: unknown[]) => handlers.get(channel)!({ sender: {} }, ...args);
-  return { invoke, runtime };
+  return { invoke, runtime, lifecycle };
 }
 
 describe("analysis IPC", () => {
@@ -39,6 +39,12 @@ describe("analysis IPC", () => {
     expect(() => invoke(ANALYSIS_CHANNELS.models, "unexpected")).toThrow();
     await expect(invoke(ANALYSIS_CHANNELS.generate, { taskId: "bad", model: "m", prompt: "p" })).rejects.toThrow();
     expect(() => invoke(ANALYSIS_CHANNELS.cancel, { taskId: "00000000-0000-4000-8000-000000000001", extra: true })).toThrow();
+    await expect(invoke(ANALYSIS_CHANNELS.generate, {
+      taskId: "00000000-0000-4000-8000-000000000001", model: "m", prompt: "p",
+    }, "unexpected")).rejects.toThrow("Unexpected IPC payload");
+    expect(() => invoke(ANALYSIS_CHANNELS.cancel, {
+      taskId: "00000000-0000-4000-8000-000000000001",
+    }, "unexpected")).toThrow("Unexpected IPC payload");
     expect(runtime.generate).not.toHaveBeenCalled();
   });
 
@@ -54,5 +60,38 @@ describe("analysis IPC", () => {
     expect(invoke(ANALYSIS_CHANNELS.cancel, { taskId: request.taskId })).toEqual({ cancelled: true });
     release({ model: "qwen2.5:3b", response: "{}" });
     await expect(first).resolves.toEqual({ status: "completed", result: { model: "qwen2.5:3b", response: "{}" } });
+  });
+
+  it("idempotently shuts down, cancels the active task, drains it, and rejects new work", async () => {
+    let rejectGeneration!: (reason: unknown) => void;
+    const pending = new Promise<never>((_resolve, reject) => { rejectGeneration = reject; });
+    const { invoke, runtime, lifecycle } = harness();
+    runtime.generate.mockReturnValueOnce(pending);
+    runtime.cancel.mockImplementationOnce(() => {
+      rejectGeneration(new DOMException("cancelled", "AbortError"));
+      return true;
+    });
+    const request = { taskId: "00000000-0000-4000-8000-000000000001", model: "qwen2.5:3b", prompt: "private" };
+    const active = invoke(ANALYSIS_CHANNELS.generate, request);
+    const activeExpectation = expect(active).rejects.toMatchObject({ name: "AbortError" });
+
+    const firstShutdown = lifecycle.shutdown();
+    const secondShutdown = lifecycle.shutdown();
+    expect(firstShutdown).toBe(secondShutdown);
+    await expect(invoke(ANALYSIS_CHANNELS.generate, { ...request, taskId: "00000000-0000-4000-8000-000000000002" })).resolves.toEqual({ status: "shutting-down" });
+    await Promise.all([firstShutdown, lifecycle.waitForIdle(), activeExpectation]);
+    expect(runtime.cancel).toHaveBeenCalledOnce();
+    expect(runtime.cancel).toHaveBeenCalledWith(request.taskId);
+  });
+
+  it("does not let an older task terminal clear a newer lifecycle state", async () => {
+    const { invoke, lifecycle } = harness();
+    await expect(invoke(ANALYSIS_CHANNELS.generate, {
+      taskId: "00000000-0000-4000-8000-000000000001", model: "qwen2.5:3b", prompt: "p",
+    })).resolves.toMatchObject({ status: "completed" });
+    await lifecycle.shutdown();
+    await expect(invoke(ANALYSIS_CHANNELS.generate, {
+      taskId: "00000000-0000-4000-8000-000000000002", model: "qwen2.5:3b", prompt: "p",
+    })).resolves.toEqual({ status: "shutting-down" });
   });
 });

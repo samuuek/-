@@ -16,30 +16,21 @@ export function LocalModelSettings() {
   const bridge = window.radar?.analysis;
   const [health, setHealth] = useState<LocalModelHealth | null>(null);
   const [models, setModels] = useState<LocalModelInfo[]>([]);
-  const [available, setAvailable] = useState(bridge !== undefined);
+  const available = bridge !== undefined;
   const requestSequence = useRef(0);
   const mounted = useRef(true);
 
   const refresh = useCallback(async () => {
     const request = ++requestSequence.current;
-    if (bridge === undefined) {
-      if (mounted.current && request === requestSequence.current) setAvailable(false);
-      return;
-    }
-    try {
-      const [nextHealth, nextModels] = await Promise.all([bridge.health(), bridge.models()]);
-      if (mounted.current && request === requestSequence.current) {
-        setHealth(nextHealth);
-        setModels(nextModels);
-        setAvailable(true);
-      }
-    } catch {
-      if (mounted.current && request === requestSequence.current) {
-        setHealth(null);
-        setModels([]);
-        setAvailable(false);
-      }
-    }
+    if (bridge === undefined) return;
+    const isCurrent = () => mounted.current && request === requestSequence.current;
+    const healthCheck = bridge.health()
+      .then((nextHealth) => { if (isCurrent()) setHealth(nextHealth); })
+      .catch(() => { if (isCurrent()) setHealth(null); });
+    const modelCheck = bridge.models()
+      .then((nextModels) => { if (isCurrent()) setModels(nextModels); })
+      .catch(() => { if (isCurrent()) setModels([]); });
+    await Promise.allSettled([healthCheck, modelCheck]);
   }, [bridge]);
 
   useEffect(() => {
@@ -58,7 +49,7 @@ export function LocalModelSettings() {
       <article className="model-card">
         <div className="model-card__status">
           <span>服务状态</span>
-          <strong>{available && health !== null ? stateNames[health.status.state] : "模型服务不可用"}</strong>
+          <strong>{health !== null ? stateNames[health.status.state] : "模型服务不可用"}</strong>
         </div>
         <dl className="model-details">
           <div><dt>选中模型</dt><dd>{health?.configuration.selectedModel ?? "暂无"}</dd></div>
