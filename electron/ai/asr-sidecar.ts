@@ -1,15 +1,16 @@
 import { spawn as nodeSpawn } from "node:child_process";
-import type { Readable } from "node:stream";
 import path from "node:path";
+import type { Readable } from "node:stream";
 import { z } from "zod";
 
 const DEFAULT_TIMEOUT_MS = 120_000;
+const DEFAULT_TERMINATION_TIMEOUT_MS = 5_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 
-interface SpawnChild {
+export interface ManagedAsrChildProcess {
+  readonly pid?: number;
   stdout: Readable;
   stderr: Readable;
-  kill(): boolean;
   on(event: "error", listener: (error: Error) => void): unknown;
   once(event: "error", listener: (error: Error) => void): unknown;
   once(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
@@ -23,12 +24,23 @@ interface DirectSpawnOptions {
   stdio: ["ignore", "pipe", "pipe"];
 }
 
-type Spawn = (command: string, args: readonly string[], options: DirectSpawnOptions) => SpawnChild;
+type Spawn = (command: string, args: readonly string[], options: DirectSpawnOptions) => ManagedAsrChildProcess;
+export type ProcessTreeTerminationReason = "timeout" | "abort" | "output-too-large" | "stream-error";
+
+/**
+ * A Windows implementation must bind the child to an OS Job Object (or an
+ * equivalent narrow helper). Its promise resolves only after the whole job,
+ * including descendants, has exited. Shell commands and broad process scans
+ * are not valid implementations of this contract.
+ */
+export type ProcessTreeTerminator = (child: ManagedAsrChildProcess, reason: ProcessTreeTerminationReason) => Promise<void>;
 
 interface AsrSidecarOptions {
   executable: string;
   spawn?: Spawn;
+  processTreeTerminator: ProcessTreeTerminator;
   timeoutMs?: number;
+  terminationTimeoutMs?: number;
   maxOutputBytes?: number;
   logger?: Pick<Console, "error">;
 }
@@ -38,7 +50,16 @@ export interface AsrResult {
   language: string | null;
 }
 
-export type AsrSidecarErrorCode = "unsafe-path" | "spawn-failed" | "timeout" | "process-failed" | "output-too-large" | "invalid-output";
+export type AsrSidecarErrorCode =
+  | "unsafe-path"
+  | "spawn-failed"
+  | "timeout"
+  | "termination-timeout"
+  | "termination-failed"
+  | "process-failed"
+  | "output-too-large"
+  | "stream-error"
+  | "invalid-output";
 
 export class AsrSidecarError extends Error {
   readonly name = "AsrSidecarError";
@@ -51,7 +72,7 @@ export class AsrSidecarError extends Error {
 const outputSchema = z.object({
   text: z.string().trim().min(1).max(1_000_000),
   language: z.string().trim().min(1).max(50).nullable(),
-}).passthrough();
+}).strict();
 
 function abortError(): DOMException {
   return new DOMException("Local ASR cancelled", "AbortError");
@@ -64,7 +85,9 @@ function positiveInteger(value: number | undefined, fallback: number): number {
 export class AsrSidecar {
   readonly #executable: string;
   readonly #spawn: Spawn;
+  readonly #processTreeTerminator: ProcessTreeTerminator;
   readonly #timeoutMs: number;
+  readonly #terminationTimeoutMs: number;
   readonly #maxOutputBytes: number;
   readonly #logger: Pick<Console, "error">;
 
@@ -72,7 +95,9 @@ export class AsrSidecar {
     if (!path.isAbsolute(options.executable)) throw new AsrSidecarError("unsafe-path");
     this.#executable = path.resolve(options.executable);
     this.#spawn = options.spawn ?? ((command, args, spawnOptions) => nodeSpawn(command, args, spawnOptions));
+    this.#processTreeTerminator = options.processTreeTerminator;
     this.#timeoutMs = positiveInteger(options.timeoutMs, DEFAULT_TIMEOUT_MS);
+    this.#terminationTimeoutMs = positiveInteger(options.terminationTimeoutMs, DEFAULT_TERMINATION_TIMEOUT_MS);
     this.#maxOutputBytes = positiveInteger(options.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES);
     this.#logger = options.logger ?? { error: () => undefined };
   }
@@ -80,7 +105,7 @@ export class AsrSidecar {
   transcribe(mediaPath: string, signal: AbortSignal): Promise<AsrResult> {
     if (!path.isAbsolute(mediaPath)) return Promise.reject(new AsrSidecarError("unsafe-path"));
     if (signal.aborted) return Promise.reject(abortError());
-    let child: SpawnChild;
+    let child: ManagedAsrChildProcess;
     try {
       child = this.#spawn(this.#executable, ["--input", path.resolve(mediaPath), "--format", "json"], {
         shell: false,
@@ -94,40 +119,72 @@ export class AsrSidecar {
     return new Promise<AsrResult>((resolve, reject) => {
       const output: Buffer[] = [];
       let outputBytes = 0;
-      let settled = false;
+      let state: "active" | "terminating" | "settled" = "active";
+      let terminationTimer: ReturnType<typeof setTimeout> | null = null;
       const consumeLateError = () => undefined;
-      const cleanup = () => {
-        clearTimeout(timer);
+      const detachActiveListeners = () => {
+        clearTimeout(operationTimer);
         signal.removeEventListener("abort", onAbort);
         child.stdout.removeListener("data", onData);
+        child.stdout.removeListener("error", onStreamError);
+        child.stderr.removeListener("error", onStreamError);
         child.removeListener("exit", onExit);
-        child.removeListener("error", onError);
-        child.on("error", consumeLateError);
+        child.removeListener("error", onProcessError);
       };
-      const settle = (callback: () => void, kill = false) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        if (kill) {
-          try { child.kill(); } catch { /* the timeout/abort result remains authoritative */ }
-        }
+      const settle = (callback: () => void) => {
+        if (state === "settled") return;
+        state = "settled";
+        detachActiveListeners();
+        if (terminationTimer !== null) clearTimeout(terminationTimer);
+        // Keep error sinks because EventEmitter emits unhandled `error` events
+        // even after the operation has already produced its public result.
+        child.on("error", consumeLateError);
+        child.stdout.on("error", consumeLateError);
+        child.stderr.on("error", consumeLateError);
         callback();
       };
-      const onAbort = () => settle(() => reject(abortError()), true);
-      const onError = () => {
+      const terminate = (
+        reason: ProcessTreeTerminationReason,
+        finalError: Error,
+      ) => {
+        if (state !== "active") return;
+        state = "terminating";
+        detachActiveListeners();
+        const termination = Promise.resolve().then(() => this.#processTreeTerminator(child, reason));
+        terminationTimer = setTimeout(() => {
+          settle(() => reject(new AsrSidecarError(
+            "termination-timeout",
+            "Local ASR process tree did not confirm exit before its deadline",
+          )));
+        }, this.#terminationTimeoutMs);
+        void termination.then(
+          () => settle(() => reject(finalError)),
+          () => settle(() => reject(new AsrSidecarError(
+            "termination-failed",
+            "Local ASR process tree termination failed",
+          ))),
+        );
+      };
+      const onAbort = () => terminate("abort", abortError());
+      const onProcessError = () => {
         this.#logger.error("local-asr-process-error");
-        settle(() => reject(new AsrSidecarError("spawn-failed", "Local ASR process could not start")), true);
+        terminate("stream-error", new AsrSidecarError("spawn-failed", "Local ASR process could not start"));
+      };
+      const onStreamError = () => {
+        this.#logger.error("local-asr-stream-error");
+        terminate("stream-error", new AsrSidecarError("stream-error", "Local ASR stream failed"));
       };
       const onData = (chunk: Buffer | string) => {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         outputBytes += buffer.byteLength;
         if (outputBytes > this.#maxOutputBytes) {
-          settle(() => reject(new AsrSidecarError("output-too-large", "Local ASR output exceeded its limit")), true);
+          terminate("output-too-large", new AsrSidecarError("output-too-large", "Local ASR output exceeded its limit"));
           return;
         }
         output.push(buffer);
       };
       const onExit = (code: number | null) => {
+        if (state !== "active") return;
         if (code !== 0) {
           this.#logger.error("local-asr-process-failed", { exitCode: code });
           settle(() => reject(new AsrSidecarError("process-failed", "Local ASR process failed")));
@@ -142,16 +199,20 @@ export class AsrSidecar {
         }
         settle(() => resolve({ text: parsed.data.text, language: parsed.data.language }));
       };
-      const timer = setTimeout(
-        () => settle(() => reject(new AsrSidecarError("timeout", "Local ASR timed out")), true),
+      const operationTimer = setTimeout(
+        () => terminate("timeout", new AsrSidecarError("timeout", "Local ASR timed out")),
         this.#timeoutMs,
       );
       signal.addEventListener("abort", onAbort, { once: true });
       child.stdout.on("data", onData);
-      // stderr is deliberately drained and discarded so no sensitive content is retained or logged.
+      child.stdout.on("error", onStreamError);
+      child.stderr.on("error", onStreamError);
+      // stderr is deliberately drained and discarded so sensitive content is never retained or logged.
       child.stderr.resume();
-      child.once("error", onError);
+      child.once("error", onProcessError);
       child.once("exit", onExit);
+      // Close the race between the pre-spawn abort check and listener installation.
+      if (signal.aborted) onAbort();
     });
   }
 }

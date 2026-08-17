@@ -1,5 +1,5 @@
 import type { Platform } from "../../src/domain/video";
-import type { AsrResult } from "./asr-sidecar";
+import { AsrSidecarError, type AsrResult } from "./asr-sidecar";
 import { TempMediaLease } from "./temp-media-lease";
 
 export interface TranscriptResult {
@@ -81,6 +81,7 @@ export class TranscriptService {
     }
 
     const lease = await (this.#options.createLease ?? TempMediaLease.create)(video.taskId);
+    let processTreeExitConfirmed = true;
     try {
       throwIfAborted(signal);
       await this.#options.mediaProvider.acquire(video, lease.path, signal);
@@ -91,12 +92,20 @@ export class TranscriptService {
       if (text === null) return metadataOnly(["local-asr-unavailable"]);
       return { mode: "asr", text, language: recognized.language, warnings: [] };
     } catch (error) {
+      if (error instanceof AsrSidecarError && (
+        error.code === "termination-timeout" || error.code === "termination-failed"
+      )) {
+        processTreeExitConfirmed = false;
+        return metadataOnly(["local-asr-process-exit-unconfirmed"]);
+      }
       if (signal.aborted || (error as { name?: unknown }).name === "AbortError") {
         throw new DOMException("Transcript acquisition cancelled", "AbortError");
       }
       return metadataOnly(["local-asr-unavailable"]);
     } finally {
-      await lease.dispose();
+      // Defer this lease to next-start cleanup if the OS helper could not
+      // confirm that every process using the audio has exited.
+      if (processTreeExitConfirmed) await lease.dispose();
     }
   }
 }

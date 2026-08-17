@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -32,8 +32,9 @@ describe("TempMediaLease", () => {
     const second = await TempMediaLease.create(taskId, { root });
 
     expect(path.dirname(first.path)).not.toBe(path.dirname(second.path));
+    expect(path.basename(path.dirname(first.path))).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
     expect(path.dirname(await realpath(first.path))).toBe(await realpath(path.dirname(first.path)));
-    expect(await readFile(path.join(path.dirname(first.path), ".video-inspiration-radar-lease"), "utf8")).toMatch(/^video-inspiration-radar-temp-media-lease:v1:[0-9a-f-]{36}\n$/);
+    expect(await readFile(path.join(path.dirname(first.path), ".video-inspiration-radar-lease"), "utf8")).toMatch(/^video-inspiration-radar-temp-media-lease:v1:[0-9a-f-]{36}:[0-9a-f-]{36}:[0-9a-f-]{36}\n$/);
 
     await first.dispose();
     await second.dispose();
@@ -61,7 +62,7 @@ describe("TempMediaLease", () => {
     await writeFile(path.join(path.dirname(first.path), ".video-inspiration-radar-lease"), secondMarker);
 
     await expect(first.dispose()).rejects.toMatchObject({ code: "invalid-marker" });
-    await expect(lstat(path.dirname(first.path))).resolves.toBeDefined();
+    expect((await readdir(root)).length).toBe(2);
     await second.dispose();
   });
 
@@ -69,40 +70,90 @@ describe("TempMediaLease", () => {
     vi.useFakeTimers();
     const root = await testRoot();
     let rejectRemove!: (reason: Error) => void;
-    const remove = vi.fn(() => new Promise<void>((_resolve, reject) => { rejectRemove = reject; }));
+    const remove = vi.fn()
+      .mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectRemove = reject; }))
+      .mockResolvedValueOnce(undefined);
     const lease = await TempMediaLease.create("00000000-0000-4000-8000-000000000003", {
       root,
       disposeTimeoutMs: 25,
       remove,
+      claim: async () => undefined,
+      validateOwned: async () => undefined,
     });
 
     const disposal = lease.dispose();
-    const expectation = expect(disposal).rejects.toMatchObject({ code: "cleanup-timeout" });
-    await vi.waitFor(() => expect(remove).toHaveBeenCalledOnce());
+    const observed = disposal.then(
+      () => ({ status: "resolved" as const }),
+      (error: unknown) => ({ status: "rejected" as const, error }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(remove).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(25);
-    await expectation;
+    await expect(observed).resolves.toMatchObject({ status: "rejected", error: { code: "cleanup-timeout" } });
     rejectRemove(new Error("late private filesystem failure"));
-    await Promise.resolve();
-    await expect(lease.dispose()).rejects.toMatchObject({ code: "cleanup-timeout" });
+    await vi.advanceTimersByTimeAsync(0);
+    // The timed-out attempt remains shared until its late operation settles, then a retry may claim and remove safely.
+    await expect(lease.dispose()).resolves.toBeUndefined();
+    expect(remove).toHaveBeenCalledTimes(2);
   });
 
   it("applies the dispose deadline to ownership validation, not only removal", async () => {
     vi.useFakeTimers();
     const root = await testRoot();
-    let rejectValidation!: (reason: Error) => void;
-    const validateOwned = vi.fn(() => new Promise<void>((_resolve, reject) => { rejectValidation = reject; }));
+    let resolveValidation!: () => void;
+    const validateOwned = vi.fn(() => new Promise<void>((resolve) => { resolveValidation = resolve; }));
+    const remove = vi.fn(async () => undefined);
     const lease = await TempMediaLease.create("00000000-0000-4000-8000-000000000030", {
       root,
       disposeTimeoutMs: 20,
       validateOwned,
+      remove,
+      claim: async () => undefined,
     });
 
     const disposal = lease.dispose();
-    const expectation = expect(disposal).rejects.toMatchObject({ code: "cleanup-timeout" });
+    const observed = disposal.then(
+      () => ({ status: "resolved" as const }),
+      (error: unknown) => ({ status: "rejected" as const, error }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(validateOwned).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(20);
-    await expectation;
-    rejectValidation(new Error("late validation failure"));
+    await expect(observed).resolves.toMatchObject({ status: "rejected", error: { code: "cleanup-timeout" } });
+    resolveValidation();
     await Promise.resolve();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("shares concurrent disposal, then permits a safe retry after a failed removal", async () => {
+    const root = await testRoot();
+    const remove = vi.fn()
+      .mockRejectedValueOnce(new Error("locked"))
+      .mockImplementationOnce((target: string) => rm(target, { recursive: true, force: true }));
+    const lease = await TempMediaLease.create("00000000-0000-4000-8000-000000000031", { root, remove });
+    const first = lease.dispose();
+    expect(lease.dispose()).toBe(first);
+    await expect(first).rejects.toThrow("locked");
+    await expect(lease.dispose()).resolves.toBeUndefined();
+    expect(remove).toHaveBeenCalledTimes(2);
+  });
+
+  it("atomically claims before validation and refuses a symlink replacement without touching its target", async () => {
+    const root = await testRoot();
+    const outside = await testRoot();
+    await writeFile(path.join(outside, "keep.txt"), "outside");
+    const claim = vi.fn(async (source: string, target: string) => {
+      await rm(source, { recursive: true, force: true });
+      await symlink(outside, source, "junction");
+      await rename(source, target);
+    });
+    const remove = vi.fn(async (target: string) => rm(target, { recursive: true, force: true }));
+    const lease = await TempMediaLease.create("00000000-0000-4000-8000-000000000032", { root, claim, remove });
+
+    await expect(lease.dispose()).rejects.toMatchObject({ code: "unsafe-path" });
+    expect(claim).toHaveBeenCalledOnce();
+    expect(remove).not.toHaveBeenCalled();
+    await expect(readFile(path.join(outside, "keep.txt"), "utf8")).resolves.toBe("outside");
   });
 
   it("startup cleanup removes only expired direct child leases with the exact marker", async () => {
@@ -128,6 +179,48 @@ describe("TempMediaLease", () => {
     await expect(lstat(unowned)).resolves.toBeDefined();
     await expect(lstat(forged)).resolves.toBeDefined();
     await fresh.dispose();
+  });
+
+  it("startup cleanup only claims UUID-named direct children and revalidates after the claim", async () => {
+    const root = await testRoot();
+    const invalidName = path.join(root, "not-a-lease-id");
+    await mkdir(invalidName);
+    await writeFile(path.join(invalidName, ".video-inspiration-radar-lease"), "video-inspiration-radar-temp-media-lease:v1:00000000-0000-4000-8000-000000000041:00000000-0000-4000-8000-000000000042:00000000-0000-4000-8000-000000000043\n");
+    const old = new Date("2026-08-01T00:00:00Z");
+    await utimes(path.join(invalidName, ".video-inspiration-radar-lease"), old, old);
+    const claim = vi.fn(rename);
+
+    await TempMediaLease.cleanupExpired({ root, maxAgeMs: 1, now: () => new Date("2026-08-02T00:00:00Z"), claim });
+
+    expect(claim).not.toHaveBeenCalled();
+    await expect(lstat(invalidName)).resolves.toBeDefined();
+  });
+
+  it("startup cleanup revalidates a claimed object and never follows a raced junction replacement", async () => {
+    const root = await testRoot();
+    const outside = await testRoot();
+    await writeFile(path.join(outside, "keep.txt"), "outside");
+    const lease = await TempMediaLease.create("00000000-0000-4000-8000-000000000044", { root });
+    const old = new Date("2026-08-01T00:00:00Z");
+    await utimes(path.join(path.dirname(lease.path), ".video-inspiration-radar-lease"), old, old);
+    const claim = vi.fn(async (source: string, target: string) => {
+      await rm(source, { recursive: true, force: true });
+      await symlink(outside, source, "junction");
+      await rename(source, target);
+    });
+    const remove = vi.fn(async (target: string) => rm(target, { recursive: true, force: true }));
+
+    await TempMediaLease.cleanupExpired({
+      root,
+      maxAgeMs: 1,
+      now: () => new Date("2026-08-02T00:00:00Z"),
+      claim,
+      remove,
+    });
+
+    expect(claim).toHaveBeenCalledOnce();
+    expect(remove).not.toHaveBeenCalled();
+    await expect(readFile(path.join(outside, "keep.txt"), "utf8")).resolves.toBe("outside");
   });
 
   it("startup cleanup never follows a symlink that points outside the owned root", async () => {

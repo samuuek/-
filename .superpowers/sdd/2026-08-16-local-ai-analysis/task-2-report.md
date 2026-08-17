@@ -31,3 +31,21 @@ Implemented caption-first transcript acquisition, an app-owned temporary media l
 
 - No UI, preload, IPC, database, search connector, trending, or shared Task 1 files were changed.
 - The media provider and local ASR executable remain injected integration boundaries for the later analysis workflow.
+
+## Review fix round 1
+
+- Timeout, abort, oversized output, and stream failure now use a required narrow `ProcessTreeTerminator`/Windows Job-helper contract. The sidecar never falls back to `child.kill`, a shell, `taskkill`, or process enumeration. It waits for confirmation that the whole managed tree exited before returning the original error and applies a separate absolute termination deadline.
+- Child, stdout, and stderr error events are consumed both while active and after settlement. Stderr content remains discarded and absent from logs. ASR JSON now rejects unknown fields.
+- If the process-tree helper cannot confirm exit, transcript acquisition leaves the audio lease for next-start cleanup instead of deleting a file that may still be open.
+- Lease directories are UUID-named atomic children. Disposal and startup cleanup first atomically rename the candidate to another UUID path inside the same real app root, then revalidate directory type, realpath containment, exact marker nonce, and age before deletion.
+- Cleanup deadlines are stage gates: after expiry, a late validation cannot begin removal. Concurrent calls share one attempt; failed or timed-out attempts can be retried after their late work settles, and all late rejections are consumed.
+- Startup cleanup ignores non-UUID direct children, never follows symlinks/junctions, and revalidates raced replacements after claiming them.
+
+### Round 1 TDD and verification evidence
+
+- Initial review RED: 8 expected failures across tree termination, termination waiting, strict JSON, UUID naming, deadline gates, retry, and claim-before-delete behavior.
+- Additional RED regressions reproduced a spawn-window abort race and unsafe audio deletion after unconfirmed process-tree exit.
+- Focused GREEN: 3 files, 34 tests passed.
+- TypeScript typecheck: passed.
+- Production build: passed.
+- Full workspace verification is intentionally serialized behind the concurrently owned Task 3 run and will be recorded after that work reaches a stable commit.

@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TempMediaLease } from "./temp-media-lease";
+import { AsrSidecarError } from "./asr-sidecar";
 import { TranscriptService, type TranscriptSource } from "./transcript-service";
 
 const roots: string[] = [];
@@ -85,6 +86,31 @@ describe("TranscriptService", () => {
       mode: "metadata-only", text: null, language: null, warnings: ["local-asr-unavailable", "full-transcript-unavailable"],
     });
     await expect(readdir(tempRoot)).resolves.toEqual([]);
+  });
+
+  it("does not delete audio when process-tree exit could not be confirmed", async () => {
+    const tempRoot = await root();
+    const lease = await TempMediaLease.create(baseVideo.taskId, { root: tempRoot });
+    const dispose = vi.spyOn(lease, "dispose");
+    const controller = new AbortController();
+    const service = new TranscriptService({
+      allowLocalAudio: true,
+      createLease: async () => lease,
+      mediaProvider: { acquire: async () => undefined },
+      asr: { transcribe: async () => {
+        controller.abort();
+        throw new AsrSidecarError("termination-timeout");
+      } },
+    });
+
+    await expect(service.acquire(baseVideo, controller.signal)).resolves.toEqual({
+      mode: "metadata-only",
+      text: null,
+      language: null,
+      warnings: ["local-asr-process-exit-unconfirmed", "full-transcript-unavailable"],
+    });
+    expect(dispose).not.toHaveBeenCalled();
+    await expect(lstat(path.dirname(lease.path))).resolves.toBeDefined();
   });
 
   it("disposes temporary media and preserves AbortError when media acquisition is cancelled", async () => {
