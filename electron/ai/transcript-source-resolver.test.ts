@@ -2,6 +2,29 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { collectVisiblePageEvidence, TranscriptSourceResolverImpl } from "./transcript-source-resolver";
 import { qualifyingVideo } from "../../tests/fixtures/videos";
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(turns = 10): Promise<void> {
+  for (let turn = 0; turn < turns; turn += 1) await Promise.resolve();
+}
+
+function observeCompletion(promise: Promise<unknown>): () => "fulfilled" | "aborted" | "rejected" | "pending" {
+  let state: "fulfilled" | "aborted" | "rejected" | "pending" = "pending";
+  void promise.then(
+    () => { state = "fulfilled"; },
+    (error: unknown) => { state = (error as { name?: unknown }).name === "AbortError" ? "aborted" : "rejected"; },
+  );
+  return () => state;
+}
+
 function visible(element: Element, width = 640, height = 360) {
   Object.defineProperty(element, "checkVisibility", { configurable: true, value: () => true });
   Object.defineProperty(element, "getBoundingClientRect", { configurable: true, value: () => ({ width, height }) });
@@ -27,11 +50,11 @@ afterEach(() => { document.body.innerHTML = ""; });
 
 describe("collectVisiblePageEvidence", () => {
   it("ignores hidden/zero-area text and accepts only visible caption, body, and video", () => {
-    document.body.innerHTML = `<main style="display:none"><p data-testid="video-caption">HIDDEN SECRET</p></main><article>VISIBLE BODY</article><video></video>`;
-    const article = document.querySelector("article")!; const video = document.querySelector("video")!;
-    visible(article); visible(video);
+    document.body.innerHTML = `<main style="display:none"><p data-testid="video-caption">HIDDEN SECRET</p></main><section data-testid="note-content">VISIBLE BODY</section><video></video>`;
+    const body = document.querySelector("[data-testid=note-content]")!; const video = document.querySelector("video")!;
+    visible(body); visible(video);
     expect(collectVisiblePageEvidence(document)).toEqual({ caption: null, body: "VISIBLE BODY", hasVisibleVideo: true });
-    Object.defineProperty(article, "getBoundingClientRect", { configurable: true, value: () => ({ width: 0, height: 0 }) });
+    Object.defineProperty(body, "getBoundingClientRect", { configurable: true, value: () => ({ width: 0, height: 0 }) });
     expect(collectVisiblePageEvidence(document).body).toBeNull();
   });
 
@@ -43,15 +66,156 @@ describe("collectVisiblePageEvidence", () => {
 });
 
 describe("TranscriptSourceResolverImpl", () => {
+  it("aborts a pending session lookup immediately and consumes its late rejection", async () => {
+    const pendingContext = deferred<null>();
+    const sessionManager = { getContext: vi.fn(() => pendingContext.promise) };
+    const controller = new AbortController();
+    const resolution = new TranscriptSourceResolverImpl({ sessionManager, pageOperationTimeoutMs: 100 })
+      .resolve(qualifyingVideo, controller.signal, { allowLocalAudio: false });
+    const resolutionState = observeCompletion(resolution);
+    await flushMicrotasks();
+
+    controller.abort();
+    await flushMicrotasks();
+    const state = resolutionState();
+    pendingContext.reject(new Error("late session lookup failure"));
+    await flushMicrotasks();
+
+    expect(state).toBe("aborted");
+  });
+
+  it("bounds a pending session lookup and fails closed", async () => {
+    vi.useFakeTimers();
+    try {
+      const pendingContext = deferred<null>();
+      const sessionManager = { getContext: vi.fn(() => pendingContext.promise) };
+      const resolution = new TranscriptSourceResolverImpl({ sessionManager, pageOperationTimeoutMs: 50 })
+        .resolve(qualifyingVideo, new AbortController().signal, { allowLocalAudio: false });
+      const resolutionState = observeCompletion(resolution);
+      await flushMicrotasks();
+
+      await vi.advanceTimersByTimeAsync(50);
+      await flushMicrotasks();
+      const state = resolutionState();
+      pendingContext.reject(new Error("late bounded session failure"));
+      await flushMicrotasks();
+
+      expect(state).toBe("fulfilled");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aborts a pending newPage immediately and closes the page when it arrives late", async () => {
+    const pendingPage = deferred<ReturnType<typeof pageHarness>["page"]>();
+    const late = pageHarness();
+    const context = {
+      close: async () => undefined,
+      openLoginPage: async () => undefined,
+      newPage: vi.fn(() => pendingPage.promise as never),
+    };
+    const sessionManager = { getContext: vi.fn(async () => context) };
+    const controller = new AbortController();
+    const resolution = new TranscriptSourceResolverImpl({
+      sessionManager,
+      pageOperationTimeoutMs: 100,
+      pageCleanupTimeoutMs: 50,
+    }).resolve(qualifyingVideo, controller.signal, { allowLocalAudio: false });
+    const resolutionState = observeCompletion(resolution);
+    await flushMicrotasks();
+    expect(context.newPage).toHaveBeenCalledOnce();
+
+    controller.abort();
+    await flushMicrotasks();
+    const state = resolutionState();
+    pendingPage.resolve(late.page);
+    await flushMicrotasks();
+
+    expect(state).toBe("aborted");
+    expect(late.page.close).toHaveBeenCalledOnce();
+    expect(late.page.goto).not.toHaveBeenCalled();
+  });
+
+  it("bounds a stuck page close on the ordinary resolver path", async () => {
+    vi.useFakeTimers();
+    try {
+      document.body.innerHTML = `<section data-testid="note-content">页面中可见的公开视频正文。</section>`;
+      visible(document.querySelector("section")!);
+      const { page, sessionManager } = pageHarness();
+      page.close.mockImplementation(() => new Promise<undefined>(() => undefined));
+      const resolution = new TranscriptSourceResolverImpl({ sessionManager, pageCleanupTimeoutMs: 50 })
+        .resolve(qualifyingVideo, new AbortController().signal, { allowLocalAudio: false });
+      const resolutionState = observeCompletion(resolution);
+      await flushMicrotasks(30);
+      expect(page.close).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(50);
+      await flushMicrotasks();
+
+      expect(resolutionState()).toBe("fulfilled");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds a stuck page close owned by the returned audio source", async () => {
+    vi.useFakeTimers();
+    try {
+      document.body.innerHTML = `<article>页面中可见的公开视频正文。</article><video></video>`;
+      for (const element of document.querySelectorAll("article,video")) visible(element);
+      const { page, sessionManager } = pageHarness();
+      page.close.mockImplementation(() => new Promise<undefined>(() => undefined));
+      const source = await new TranscriptSourceResolverImpl({ sessionManager, pageCleanupTimeoutMs: 50 })
+        .resolve(qualifyingVideo, new AbortController().signal, { allowLocalAudio: true });
+
+      const disposal = source.dispose!();
+      const disposalState = observeCompletion(disposal);
+      await flushMicrotasks();
+      expect(page.close).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(50);
+      await flushMicrotasks();
+
+      expect(disposalState()).toBe("fulfilled");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("uses only visible evidence after an exact official final video route", async () => {
-    document.body.innerHTML = `<div data-e2e="video-desc">可见字幕</div><article>可见公开正文</article><video></video>`;
-    for (const element of document.querySelectorAll("div,article,video")) visible(element);
+    document.body.innerHTML = `<div data-e2e="video-desc">可见字幕</div><section data-testid="note-content">可见公开正文</section><video></video>`;
+    for (const element of document.querySelectorAll("div,section,video")) visible(element);
     const { page, sessionManager } = pageHarness();
     const resolver = new TranscriptSourceResolverImpl({ sessionManager });
     const source = await resolver.resolve(qualifyingVideo, new AbortController().signal, { allowLocalAudio: false });
     expect(page.goto).toHaveBeenCalledWith(qualifyingVideo.canonicalUrl, expect.objectContaining({ waitUntil: "domcontentloaded" }));
     expect(source).toMatchObject({ visibleCaption: "可见字幕", body: "可见公开正文", playback: "normal", localAudioOptIn: false });
     expect(page.close).toHaveBeenCalledOnce();
+  });
+
+  it("does not promote generic article or content UI into trusted video body evidence", async () => {
+    document.body.innerHTML = `
+      <article>评论区：这条视频讲得真好。</article>
+      <div class="content">相关推荐：另一条热门视频。</div>
+      <video></video>
+    `;
+    for (const element of document.querySelectorAll("article,.content,video")) visible(element);
+    const { sessionManager } = pageHarness();
+    const source = await new TranscriptSourceResolverImpl({ sessionManager })
+      .resolve(qualifyingVideo, new AbortController().signal, { allowLocalAudio: false });
+
+    expect(source).toMatchObject({ visibleCaption: null, body: null });
+    await expect(source.transcriptService.acquire({
+      taskId: crypto.randomUUID(),
+      platform: "douyin",
+      canonicalUrl: qualifyingVideo.canonicalUrl,
+      title: qualifyingVideo.title,
+      body: source.body,
+      visibleCaption: source.visibleCaption,
+      playback: source.playback,
+    }, new AbortController().signal)).resolves.toMatchObject({ mode: "metadata-only", text: null });
   });
 
   it.each([
@@ -82,30 +246,44 @@ describe("TranscriptSourceResolverImpl", () => {
   });
 
   it("waits only a bounded interval for an official SPA detail shell to hydrate into content", async () => {
-    document.body.innerHTML = `<main aria-busy="true">正在加载</main>`; visible(document.querySelector("main")!);
-    const { page, sessionManager } = pageHarness();
-    setTimeout(() => {
-      document.body.innerHTML = `<article>水合完成后的公开视频正文，包含足够的详情内容。</article><video></video>`;
-      for (const element of document.querySelectorAll("article,video")) visible(element);
-    }, 5);
-    const source = await new TranscriptSourceResolverImpl({ sessionManager, hydrationTimeoutMs: 50, hydrationPollMs: 1 })
-      .resolve(qualifyingVideo, new AbortController().signal, { allowLocalAudio: false });
-    expect(source).toMatchObject({ body: "水合完成后的公开视频正文，包含足够的详情内容。", playback: "normal" });
-    expect(page.evaluate.mock.calls.length).toBeGreaterThan(1);
+    vi.useFakeTimers();
+    try {
+      document.body.innerHTML = `<main aria-busy="true">正在加载</main>`; visible(document.querySelector("main")!);
+      const { page, sessionManager } = pageHarness();
+      setTimeout(() => {
+        document.body.innerHTML = `<section data-testid="note-content">水合完成后的公开视频正文，包含足够的详情内容。</section><video></video>`;
+        for (const element of document.querySelectorAll("section,video")) visible(element);
+      }, 5);
+      const resolution = new TranscriptSourceResolverImpl({ sessionManager, hydrationTimeoutMs: 50, hydrationPollMs: 1 })
+        .resolve(qualifyingVideo, new AbortController().signal, { allowLocalAudio: false });
+      await vi.advanceTimersByTimeAsync(5);
+      const source = await resolution;
+      expect(source).toMatchObject({ body: "水合完成后的公开视频正文，包含足够的详情内容。", playback: "normal" });
+      expect(page.evaluate.mock.calls.length).toBeGreaterThan(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("fails closed after the bounded hydration deadline for a persistent shell", async () => {
-    document.body.innerHTML = `<main class="skeleton" aria-busy="true">正在加载</main>`; visible(document.querySelector("main")!);
-    const { page, sessionManager } = pageHarness();
-    const source = await new TranscriptSourceResolverImpl({ sessionManager, hydrationTimeoutMs: 5, hydrationPollMs: 1 })
-      .resolve(qualifyingVideo, new AbortController().signal, { allowLocalAudio: false });
-    expect(source).toMatchObject({ visibleCaption: null, body: null, playback: "unavailable" });
-    expect(page.evaluate.mock.calls.length).toBeGreaterThan(1);
-    expect(page.evaluate.mock.calls.length).toBeLessThan(20);
+    vi.useFakeTimers();
+    try {
+      document.body.innerHTML = `<main class="skeleton" aria-busy="true">正在加载</main>`; visible(document.querySelector("main")!);
+      const { page, sessionManager } = pageHarness();
+      const resolution = new TranscriptSourceResolverImpl({ sessionManager, hydrationTimeoutMs: 5, hydrationPollMs: 1 })
+        .resolve(qualifyingVideo, new AbortController().signal, { allowLocalAudio: false });
+      await vi.advanceTimersByTimeAsync(5);
+      const source = await resolution;
+      expect(source).toMatchObject({ visibleCaption: null, body: null, playback: "unavailable" });
+      expect(page.evaluate.mock.calls.length).toBeGreaterThan(1);
+      expect(page.evaluate.mock.calls.length).toBeLessThan(20);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("includes slow page inspection inside the hydration deadline", async () => {
-    document.body.innerHTML = `<article>超过水合截止时间后才返回的公开视频正文。</article>`; visible(document.querySelector("article")!);
+    document.body.innerHTML = `<section data-testid="note-content">超过水合截止时间后才返回的公开视频正文。</section>`; visible(document.querySelector("section")!);
     const { page, sessionManager } = pageHarness();
     page.evaluate.mockImplementation(async (callback: () => unknown) => { await new Promise((resolve) => setTimeout(resolve, 10)); return evaluatedPageResult(callback, page.url()); });
     const source = await new TranscriptSourceResolverImpl({ sessionManager, hydrationTimeoutMs: 5, hydrationPollMs: 1 })

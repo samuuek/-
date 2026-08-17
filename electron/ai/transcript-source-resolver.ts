@@ -10,6 +10,11 @@ import {
   isExpectedAnalysisVideoRoute,
   type AnalysisVisibleEvidence,
 } from "./analysis-evidence-page-state";
+import {
+  awaitConnectorAbortable,
+  closeConnectorPage,
+  openConnectorPage,
+} from "../../src/connectors/shared/page-lifecycle";
 
 interface SessionSource { getContext(platform: VideoRecord["platform"]): Promise<PersistentBrowserContext | null> }
 interface ResolverOptions {
@@ -17,6 +22,8 @@ interface ResolverOptions {
   localAsr?: AsrSidecar | null;
   hydrationTimeoutMs?: number;
   hydrationPollMs?: number;
+  pageOperationTimeoutMs?: number;
+  pageCleanupTimeoutMs?: number;
 }
 interface ResolveOptions { allowLocalAudio: boolean }
 export type VisiblePageEvidence = AnalysisVisibleEvidence;
@@ -48,7 +55,7 @@ export function collectAnalysisPageInspection(root: Document = document, url: st
   };
   const evidence = {
     caption: firstText(["[data-e2e=video-desc]", "[data-testid=video-caption]", ".video-info-detail", ".note-text"]),
-    body: firstText(["article", "[data-testid=note-content]", ".note-content", ".desc", ".content"]),
+    body: firstText(["[data-testid=note-content]", ".note-content"]),
     hasVisibleVideo: [...root.querySelectorAll("video")].some(visible),
   };
   const hasSkeleton = [...root.querySelectorAll("[aria-busy=true],.skeleton,[class*=skeleton],[class*=loading]")].some(visible);
@@ -98,10 +105,24 @@ export class TranscriptSourceResolverImpl implements TranscriptSourceResolver {
 
   async resolve(video: VideoRecord, signal: AbortSignal, request: ResolveOptions = { allowLocalAudio: false }): Promise<TrustedTranscriptSource> {
     assertSelectedUrl(video); abortIfNeeded(signal);
-    const context = await this.#options.sessionManager.getContext(video.platform); abortIfNeeded(signal);
-    if (context?.newPage === undefined) return this.fallback(request.allowLocalAudio);
-    const page = await context.newPage(); let pageOwnedBySource = false;
+    let page: Page | null = null;
+    let pageOwnedBySource = false;
     try {
+      const context = await awaitConnectorAbortable(
+        () => this.#options.sessionManager.getContext(video.platform),
+        signal,
+        { timeoutMs: this.#options.pageOperationTimeoutMs },
+      );
+      abortIfNeeded(signal);
+      if (context?.newPage === undefined) return this.fallback(request.allowLocalAudio);
+      page = await openConnectorPage(
+        () => context.newPage!(),
+        signal,
+        {
+          operationTimeoutMs: this.#options.pageOperationTimeoutMs,
+          cleanupTimeoutMs: this.#options.pageCleanupTimeoutMs,
+        },
+      );
       await awaitBounded(page.goto(video.canonicalUrl, { waitUntil: "domcontentloaded", timeout: 15_000 }), Date.now() + 15_000, signal); abortIfNeeded(signal);
       const finalUrl = page.url();
       if (!isExpectedAnalysisVideoRoute(video, finalUrl)) return this.fallback(request.allowLocalAudio);
@@ -130,18 +151,25 @@ export class TranscriptSourceResolverImpl implements TranscriptSourceResolver {
           : {}),
       });
       if (request.allowLocalAudio) pageOwnedBySource = true;
+      const ownedPage = page;
       return {
         visibleCaption: visible.caption, body: visible.body,
         playback: visible.hasVisibleVideo ? "normal" : "unavailable",
         localAudioOptIn: request.allowLocalAudio,
         transcriptService: audioService,
-        ...(request.allowLocalAudio ? { dispose: () => page.close().catch(() => undefined) } : {}),
+        ...(request.allowLocalAudio ? {
+          dispose: () => closeConnectorPage(ownedPage, {
+            timeoutMs: this.#options.pageCleanupTimeoutMs,
+          }).catch(() => undefined),
+        } : {}),
       };
     } catch (error) {
       if (signal.aborted || (error as { name?: unknown }).name === "AbortError") throw new DOMException("Transcript source resolution cancelled", "AbortError");
       return this.fallback(request.allowLocalAudio);
     } finally {
-      if (!pageOwnedBySource) await page.close().catch(() => undefined);
+      if (page !== null && !pageOwnedBySource) {
+        await closeConnectorPage(page, { timeoutMs: this.#options.pageCleanupTimeoutMs }).catch(() => undefined);
+      }
     }
   }
 

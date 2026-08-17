@@ -21,7 +21,7 @@ function harness(trusted = true) {
   const service = { analyze: vi.fn(async (_key: string, _signal: AbortSignal, onPhase?: (phase: string) => void) => {
     onPhase?.("transcribing");
     onPhase?.("analyzing");
-    return analysis;
+    return stored;
   }) };
   const repository = {
     findLatestAnalysis: vi.fn(() => stored),
@@ -67,6 +67,36 @@ describe("analysis workflow IPC", () => {
     ]));
     expect(invoke(ANALYSIS_CHANNELS.status)).toEqual({ status: "idle", lastEvent: expect.objectContaining({ taskId, videoKey, phase: "complete" }) });
     expect(invoke(ANALYSIS_CHANNELS.history, videoKey)).toHaveLength(1);
+  });
+
+  it("reports the exact analysis saved by this task when an older record has a future timestamp", async () => {
+    const currentId = "00000000-0000-4000-8000-000000000003";
+    const current = {
+      id: currentId,
+      videoKey,
+      analysis: { completeness: "full", sourceText: { mode: "caption", text: "本次证据" }, summary: "本次摘要" },
+      createdAt: "2026-08-17T00:00:00.000Z",
+    };
+    const futureOld = {
+      id: analysisId,
+      videoKey,
+      analysis: { completeness: "full", sourceText: { mode: "caption", text: "旧证据" }, summary: "旧摘要" },
+      createdAt: "2099-01-01T00:00:00.000Z",
+    };
+    const { invoke, service, repository, lifecycle, send } = harness();
+    service.analyze.mockResolvedValueOnce(current as never);
+    repository.findLatestAnalysis.mockReturnValueOnce(futureOld);
+
+    invoke(ANALYSIS_CHANNELS.start, startRequest);
+    await lifecycle.waitForIdle();
+
+    expect(send).toHaveBeenCalledWith(ANALYSIS_CHANNELS.progress, expect.objectContaining({
+      taskId,
+      phase: "complete",
+      analysisId: currentId,
+      analysis: current,
+    }));
+    expect(repository.findLatestAnalysis).not.toHaveBeenCalled();
   });
 
   it("enforces one active task, cancels only the matching identity, and permits retry by analysis id", async () => {

@@ -60,6 +60,8 @@ function harness(options?: {
   };
   transcriptService?: { acquire(source: TranscriptSource, signal: AbortSignal): Promise<TranscriptResult> };
   contextTranscriptService?: { acquire(source: TranscriptSource, signal: AbortSignal): Promise<TranscriptResult> };
+  dispose?: () => Promise<void>;
+  sourceDisposeTimeoutMs?: number;
 }) {
   const transcript = options?.transcript ?? { mode: "caption" as const, text: "汇报总被打回？先说结论。", language: "zh", warnings: [] };
   const responses = [...(options?.responses ?? [JSON.stringify(aiPayload)])];
@@ -85,6 +87,7 @@ function harness(options?: {
         localAudioOptIn: false,
         }),
         transcriptService: options?.contextTranscriptService ?? transcriptService,
+        ...(options?.dispose === undefined ? {} : { dispose: options.dispose }),
       };
     }),
   };
@@ -102,6 +105,7 @@ function harness(options?: {
     modelIdentifier: "qwen2.5:3b",
     createId: () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, "0")}`,
     now: () => new Date("2026-08-17T08:00:00.000Z"),
+    sourceDisposeTimeoutMs: options?.sourceDisposeTimeoutMs,
   });
   return { service, repository, transcriptService, fakeTranscriptService, transcriptSourceResolver, modelRuntime };
 }
@@ -151,7 +155,7 @@ describe("AnalysisService", () => {
   it("keeps recognized source text separate and persists only a validated full analysis", async () => {
     const { service, repository, fakeTranscriptService, modelRuntime } = harness();
 
-    await expect(service.analyze("douyin:video-001", new AbortController().signal)).resolves.toEqual({
+    await expect(service.analyze("douyin:video-001", new AbortController().signal).then((stored) => stored.analysis)).resolves.toEqual({
       completeness: "full",
       sourceText: { mode: "caption", text: "汇报总被打回？先说结论。" },
       ...aiPayload,
@@ -189,7 +193,7 @@ describe("AnalysisService", () => {
       resolution: { visibleCaption: "页面中真实可见的字幕", body: null, playback: "normal", localAudioOptIn: true },
     });
 
-    await expect(service.analyze("douyin:video-001", new AbortController().signal)).resolves.toMatchObject({
+    await expect(service.analyze("douyin:video-001", new AbortController().signal).then((stored) => stored.analysis)).resolves.toMatchObject({
       completeness: "full",
       sourceText: { mode: "caption", text: "页面中真实可见的字幕" },
     });
@@ -205,7 +209,7 @@ describe("AnalysisService", () => {
       resolution: { visibleCaption: null, body: null, playback: "normal", localAudioOptIn: true },
     });
 
-    await expect(service.analyze("douyin:video-001", new AbortController().signal)).resolves.toMatchObject({
+    await expect(service.analyze("douyin:video-001", new AbortController().signal).then((stored) => stored.analysis)).resolves.toMatchObject({
       sourceText: { mode: "asr", text: "所选视频 ASR" },
     });
     expect(selected.acquire).toHaveBeenCalledOnce();
@@ -227,13 +231,39 @@ describe("AnalysisService", () => {
       resolution: { visibleCaption: null, body: null, playback: "normal", localAudioOptIn: true },
     });
 
-    await expect(service.analyze("douyin:video-001", new AbortController().signal)).resolves.toMatchObject({
+    await expect(service.analyze("douyin:video-001", new AbortController().signal).then((stored) => stored.analysis)).resolves.toMatchObject({
       completeness: "full",
       sourceText: { mode: "asr", text: "本地 ASR 识别原文" },
     });
     expect(mediaProvider.acquire).toHaveBeenCalledOnce();
     expect(asr.transcribe).toHaveBeenCalledOnce();
     expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it("bounds a stuck trusted-source dispose before continuing analysis", async () => {
+    vi.useFakeTimers();
+    try {
+      let markDisposeStarted!: () => void;
+      const disposeStarted = new Promise<void>((resolve) => { markDisposeStarted = resolve; });
+      const dispose = vi.fn(() => {
+        markDisposeStarted();
+        return new Promise<void>(() => undefined);
+      });
+      const { service, repository } = harness({ dispose, sourceDisposeTimeoutMs: 50 });
+      const analysis = service.analyze("douyin:video-001", new AbortController().signal);
+      let analysisSettled = false;
+      void analysis.then(() => { analysisSettled = true; }, () => { analysisSettled = true; });
+      await disposeStarted;
+
+      await vi.advanceTimersByTimeAsync(50);
+      await Promise.resolve();
+
+      expect(analysisSettled).toBe(true);
+      expect(repository.saveAnalysis).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("defaults to safe metadata-only when no trusted resolver exists", async () => {
@@ -249,7 +279,7 @@ describe("AnalysisService", () => {
       transcriptService,
     });
 
-    await expect(service.analyze("douyin:video-001", new AbortController().signal)).resolves.toMatchObject({
+    await expect(service.analyze("douyin:video-001", new AbortController().signal).then((stored) => stored.analysis)).resolves.toMatchObject({
       completeness: "basic",
       sourceText: { mode: "metadata-only", text: null },
       script: null,
@@ -263,7 +293,7 @@ describe("AnalysisService", () => {
       transcript: { mode: "metadata-only", text: null, language: null, warnings: ["local-asr-unavailable", "full-transcript-unavailable"] },
     });
 
-    await expect(service.analyze("douyin:video-001", new AbortController().signal)).resolves.toMatchObject({
+    await expect(service.analyze("douyin:video-001", new AbortController().signal).then((stored) => stored.analysis)).resolves.toMatchObject({
       completeness: "basic",
       sourceText: { mode: "metadata-only", text: null },
       script: null,
@@ -274,7 +304,7 @@ describe("AnalysisService", () => {
   it("repairs malformed model JSON exactly once and persists only the repaired result", async () => {
     const { service, modelRuntime, repository } = harness({ responses: ["not-json SECRET", JSON.stringify(aiPayload)] });
 
-    await expect(service.analyze("douyin:video-001", new AbortController().signal)).resolves.toMatchObject({ summary: aiPayload.summary });
+    await expect(service.analyze("douyin:video-001", new AbortController().signal).then((stored) => stored.analysis)).resolves.toMatchObject({ summary: aiPayload.summary });
     expect(modelRuntime.generate).toHaveBeenCalledTimes(2);
     expect(modelRuntime.generate.mock.calls[1]?.[0].prompt).toContain("只返回符合所给 schema 的严格 JSON");
     expect(modelRuntime.generate.mock.calls[1]?.[0].prompt).toContain('"reusableFormula":"string"');
@@ -295,7 +325,7 @@ describe("AnalysisService", () => {
       responses: [JSON.stringify({ ...aiPayload, script: "invented" })],
     });
 
-    await expect(service.analyze("douyin:video-001", new AbortController().signal)).resolves.toMatchObject({ script: null });
+    await expect(service.analyze("douyin:video-001", new AbortController().signal).then((stored) => stored.analysis)).resolves.toMatchObject({ script: null });
   });
 
   it("fails safely for a missing or wrong-platform video key before transcript or model work", async () => {

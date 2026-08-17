@@ -9,6 +9,7 @@ import {
   type VideoAnalysis,
 } from "../domain/analysis";
 import type { VideoRecord } from "../domain/video";
+import { closeConnectorPage } from "../connectors/shared/page-lifecycle";
 
 export class AnalysisGenerationError extends Error {
   override readonly name = "AnalysisGenerationError";
@@ -20,17 +21,19 @@ export class VideoNotFoundError extends Error {
 
 interface AnalysisRepository {
   findVideoByStableKey(videoKey: string): VideoRecord | null;
-  saveAnalysis(input: {
-    id: string;
-    videoKey: string;
-    schemaVersion: typeof ANALYSIS_SCHEMA_VERSION;
-    completeness: VideoAnalysis["completeness"];
-    sourceMode: VideoAnalysis["sourceText"]["mode"];
-    analysis: VideoAnalysis;
-    modelIdentifier: string;
-    createdAt: string;
-    updatedAt: string;
-  }): unknown;
+  saveAnalysis(input: PersistedVideoAnalysis): PersistedVideoAnalysis;
+}
+
+export interface PersistedVideoAnalysis {
+  id: string;
+  videoKey: string;
+  schemaVersion: typeof ANALYSIS_SCHEMA_VERSION;
+  completeness: VideoAnalysis["completeness"];
+  sourceMode: VideoAnalysis["sourceText"]["mode"];
+  analysis: VideoAnalysis;
+  modelIdentifier: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface AnalysisTranscriptService {
@@ -61,6 +64,7 @@ interface AnalysisServiceOptions {
   transcriptSourceResolver?: TranscriptSourceResolver;
   createId?: () => string;
   now?: () => Date;
+  sourceDisposeTimeoutMs?: number;
 }
 
 function throwIfAborted(signal: AbortSignal): void {
@@ -155,7 +159,7 @@ export class AnalysisService {
     onPhase?: (phase: "transcribing" | "analyzing") => void,
     workflowTaskId?: string,
     allowLocalAudio = false,
-  ): Promise<VideoAnalysis> {
+  ): Promise<PersistedVideoAnalysis> {
     throwIfAborted(signal);
     const video = this.#options.repository.findVideoByStableKey(videoKey);
     if (video === null) throw new VideoNotFoundError("Video does not exist for the exact stable key");
@@ -185,7 +189,14 @@ export class AnalysisService {
               visibleCaption: resolvedSource.visibleCaption,
               playback: resolvedSource.localAudioOptIn ? resolvedSource.playback : "unavailable",
             }, signal);
-          } finally { await resolvedSource.dispose?.(); }
+          } finally {
+            if (resolvedSource.dispose !== undefined) {
+              await closeConnectorPage(
+                { close: resolvedSource.dispose },
+                { timeoutMs: this.#options.sourceDisposeTimeoutMs },
+              ).catch(() => undefined);
+            }
+          }
         })();
     throwIfAborted(signal);
 
@@ -225,7 +236,7 @@ export class AnalysisService {
 
     throwIfAborted(signal);
     const timestamp = (this.#options.now ?? (() => new Date()))().toISOString();
-    this.#options.repository.saveAnalysis({
+    const stored = this.#options.repository.saveAnalysis({
       id: (this.#options.createId ?? randomUUID)(),
       videoKey,
       schemaVersion: ANALYSIS_SCHEMA_VERSION,
@@ -237,6 +248,6 @@ export class AnalysisService {
       updatedAt: timestamp,
     });
     throwIfAborted(signal);
-    return analysis;
+    return stored;
   }
 }

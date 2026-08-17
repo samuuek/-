@@ -4,7 +4,6 @@ import { z } from "zod";
 
 import type { ModelRuntime } from "../ai/model-runtime";
 import type { StoredVideoAnalysis } from "../db/video-repository";
-import type { VideoAnalysis } from "../../src/domain/analysis";
 
 export const ANALYSIS_CHANNELS = {
   health: "radar:analysis:health",
@@ -23,9 +22,8 @@ const startRequestSchema = z.object({ videoKey: videoKeySchema, allowLocalAudio:
 export type AnalysisPhase = "preparing" | "transcribing" | "analyzing" | "complete" | "failed" | "cancelled";
 
 type RuntimeMetadata = Pick<ModelRuntime, "status" | "listModels" | "configuration">;
-interface WorkflowService { analyze(videoKey: string, signal: AbortSignal, onPhase?: (phase: "transcribing" | "analyzing") => void, taskId?: string, allowLocalAudio?: boolean): Promise<VideoAnalysis> }
+interface WorkflowService { analyze(videoKey: string, signal: AbortSignal, onPhase?: (phase: "transcribing" | "analyzing") => void, taskId?: string, allowLocalAudio?: boolean): Promise<StoredVideoAnalysis> }
 interface WorkflowRepository {
-  findLatestAnalysis(videoKey: string): StoredVideoAnalysis | null;
   findAnalysisById(analysisId: string): StoredVideoAnalysis | null;
   listAnalysisHistory(videoKey: string): StoredVideoAnalysis[];
 }
@@ -69,9 +67,7 @@ export function registerAnalysisIpc({ ipcMain, runtime, service, repository, isT
     active = task;
     notify(event, { taskId, videoKey, phase: "preparing" as const });
     task.completion = service.analyze(videoKey, controller.signal, (phase) => { task.phase = phase; notify(event, { taskId, videoKey, phase }); }, taskId, allowLocalAudio)
-      .then(() => {
-        const stored = repository.findLatestAnalysis(videoKey);
-        if (stored === null) throw new Error("analysis-persistence-missing");
+      .then((stored) => {
         lastEvent = { taskId, videoKey, phase: "complete" as const, analysisId: stored.id, analysis: stored };
         notify(event, lastEvent);
       })
