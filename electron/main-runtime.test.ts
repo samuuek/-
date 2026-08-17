@@ -66,6 +66,7 @@ describe("initializePlatformRuntime", () => {
     const order: string[] = [];
     const shutdown = createApplicationShutdown({
       shutdownSearch: async () => { order.push("search"); },
+      shutdownTrending: async () => { order.push("trending"); },
       closeSessions: async () => { order.push("sessions"); },
       closeDatabase: () => { order.push("database"); },
       quit: () => { order.push("quit"); },
@@ -79,21 +80,23 @@ describe("initializePlatformRuntime", () => {
 
     expect(firstEvent.preventDefault).toHaveBeenCalledOnce();
     expect(repeatedEvent.preventDefault).toHaveBeenCalledOnce();
-    expect(order).toEqual(["search", "sessions", "database", "quit"]);
+    expect(order).toEqual(["search", "trending", "sessions", "database", "quit"]);
 
     const recursiveEvent = { preventDefault: vi.fn() };
     await shutdown(recursiveEvent);
     expect(recursiveEvent.preventDefault).not.toHaveBeenCalled();
-    expect(order).toEqual(["search", "sessions", "database", "quit"]);
+    expect(order).toEqual(["search", "trending", "sessions", "database", "quit"]);
   });
 
   it("waits for an active search to finish before quitting after the last Windows window closes", async () => {
+    const order: string[] = [];
     let releaseSearch!: () => void;
     const searchIdle = new Promise<void>((resolve) => { releaseSearch = resolve; });
     const quit = vi.fn();
     const handleAllWindowsClosed = createWindowCloseHandler({
       platform: "win32",
       waitForSearchIdle: () => searchIdle,
+      waitForTrendingIdle: async () => { order.push("trending-idle"); },
       hasOpenWindows: () => false,
       quit,
     });
@@ -103,6 +106,7 @@ describe("initializePlatformRuntime", () => {
     releaseSearch();
     await closing;
 
+    expect(order).toEqual(["trending-idle"]);
     expect(quit).toHaveBeenCalledOnce();
   });
 });

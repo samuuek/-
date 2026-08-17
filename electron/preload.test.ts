@@ -1,0 +1,44 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const exposeInMainWorld = vi.fn();
+const invoke = vi.fn();
+const on = vi.fn();
+const removeListener = vi.fn();
+
+vi.mock("electron", () => ({
+  contextBridge: { exposeInMainWorld },
+  ipcRenderer: { invoke, on, removeListener },
+}));
+
+describe("preload trending bridge", () => {
+  beforeEach(async () => {
+    vi.resetModules();
+    exposeInMainWorld.mockClear();
+    invoke.mockClear();
+    on.mockClear();
+    removeListener.mockClear();
+    await import("./preload.js");
+  });
+
+  it("exposes only the typed trending invoke channels and a removable progress listener", async () => {
+    const api = exposeInMainWorld.mock.calls[0][1];
+    const request = { scope: "all", window: "7d", startAt: null, endAt: null, limit: 5 };
+    await api.trending.discover(request);
+    await api.trending.cancel("00000000-0000-4000-8000-000000000001");
+    await api.trending.latest(request);
+    const listener = vi.fn();
+    const remove = api.trending.onProgress(listener);
+    const handler = on.mock.calls[0][1];
+    handler({}, { jobId: "job", progress: {}, snapshot: null });
+    remove();
+
+    expect(invoke.mock.calls).toEqual([
+      ["radar:trending:discover", request],
+      ["radar:trending:cancel", "00000000-0000-4000-8000-000000000001"],
+      ["radar:trending:latest", request],
+    ]);
+    expect(on).toHaveBeenCalledWith("radar:trending:progress", handler);
+    expect(listener).toHaveBeenCalledWith({ jobId: "job", progress: {}, snapshot: null });
+    expect(removeListener).toHaveBeenCalledWith("radar:trending:progress", handler);
+  });
+});

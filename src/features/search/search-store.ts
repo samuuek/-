@@ -39,8 +39,8 @@ function parseSearchText(value: string): { query: string; hashtags: string[] } {
   };
 }
 
-export function useSearchStore() {
-  const [searchText, setSearchText] = useState("");
+export function useSearchStore(initialSearchText = "", onSearchJobStarted?: (jobId: string) => void) {
+  const [searchText, setSearchText] = useState(initialSearchText);
   const [filters, setFilters] = useState<SearchFilters>({ ...DEFAULT_FILTERS });
   const [records, setRecords] = useState<SearchResultRecord[]>([]);
   const [total, setTotal] = useState(0);
@@ -157,6 +157,7 @@ export function useSearchStore() {
       setRecovery(null);
       activeJobId.current = started.jobId;
       setJobId(started.jobId);
+      onSearchJobStarted?.(started.jobId);
       const pending = pendingProgress.current.get(started.jobId);
       pendingProgress.current.clear();
       if (pending === undefined) void refreshResults(started.jobId);
@@ -167,7 +168,7 @@ export function useSearchStore() {
     } finally {
       starting.current = false;
     }
-  }, [applyProgress, filters, refreshResults, searchText]);
+  }, [applyProgress, filters, onSearchJobStarted, refreshResults, searchText]);
 
   const resume = useCallback(async () => {
     if (recovery === null || !recovery.resumable || running || starting.current) return;

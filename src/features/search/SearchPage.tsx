@@ -6,8 +6,8 @@ import { useSearchStore, type ResultSort } from "./search-store";
 import { usePlatformAccountStatuses } from "../settings/PlatformAccounts";
 import { SearchRecoveryNotice } from "./SearchRecoveryNotice";
 
-export function SearchPage() {
-  const store = useSearchStore();
+export function SearchPage({ initialSearchText = "", onSearchJobStarted }: { initialSearchText?: string; onSearchJobStarted?(jobId: string): void }) {
+  const store = useSearchStore(initialSearchText, onSearchJobStarted);
   const [analysisTarget, setAnalysisTarget] = useState<VideoRecord | null>(null);
   const accountState = usePlatformAccountStatuses();
   const platformStatuses = accountState.statuses;

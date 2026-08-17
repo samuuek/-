@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { RadarApi, SearchProgressEvent } from "../src/types/radar-api";
+import type { RadarApi, SearchProgressEvent, TrendingProgressEvent } from "../src/types/radar-api";
 
 const SEARCH_CHANNELS = {
   start: "radar:search:start",
@@ -15,6 +15,13 @@ const ACCOUNT_CHANNELS = {
   getStatus: "radar:account:get-status",
   openLogin: "radar:account:open-login",
   clearSession: "radar:account:clear-session",
+} as const;
+
+const TRENDING_CHANNELS = {
+  discover: "radar:trending:discover",
+  cancel: "radar:trending:cancel",
+  latest: "radar:trending:latest",
+  progress: "radar:trending:progress",
 } as const;
 
 const radarApi: RadarApi = {
@@ -34,6 +41,16 @@ const radarApi: RadarApi = {
       const handler = (_event: Electron.IpcRendererEvent, progress: SearchProgressEvent) => listener(progress);
       ipcRenderer.on(SEARCH_CHANNELS.progress, handler);
       return () => ipcRenderer.removeListener(SEARCH_CHANNELS.progress, handler);
+    },
+  },
+  trending: {
+    discover: (request) => ipcRenderer.invoke(TRENDING_CHANNELS.discover, request),
+    cancel: (jobId) => ipcRenderer.invoke(TRENDING_CHANNELS.cancel, jobId),
+    latest: (request) => ipcRenderer.invoke(TRENDING_CHANNELS.latest, request),
+    onProgress: (listener) => {
+      const handler = (_event: Electron.IpcRendererEvent, progress: TrendingProgressEvent) => listener(progress);
+      ipcRenderer.on(TRENDING_CHANNELS.progress, handler);
+      return () => ipcRenderer.removeListener(TRENDING_CHANNELS.progress, handler);
     },
   },
 };

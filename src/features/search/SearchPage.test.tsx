@@ -138,6 +138,18 @@ describe("SearchPage", () => {
     expect(await screen.findByText("搜索已取消，已保留当前结果")).toBeVisible();
   });
 
+  it("reports the started job for current-topic trending discovery", async () => {
+    installRadarApi([]);
+    const onSearchJobStarted = vi.fn();
+    const user = userEvent.setup();
+    render(<SearchPage onSearchJobStarted={onSearchJobStarted} />);
+
+    await user.type(screen.getByLabelText("主题或 #话题"), "职场成长");
+    await user.click(screen.getByRole("button", { name: "开始搜索" }));
+
+    expect(onSearchJobStarted).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000000");
+  });
+
   it("uses ten-card pages and marks missing metrics explicitly", async () => {
     const records = Array.from({ length: 11 }, (_, index) => ({
       ...completeVideo,

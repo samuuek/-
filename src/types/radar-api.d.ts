@@ -7,6 +7,8 @@ import type {
 } from "../connectors/platform-connector";
 import type { SearchResultRecord } from "../domain/video";
 import type { Platform } from "../domain/video";
+import type { TrendingRequest } from "../domain/trending";
+import type { TrendingProgress, TrendingSnapshot } from "../services/trending-service";
 
 export type AccountStatus = "logged-out" | "authenticated" | "expired" | "verification-required";
 export type PlatformAccountStatuses = Record<Platform, AccountStatus>;
@@ -70,6 +72,24 @@ export interface RadarApi {
     listResults(query: ResultPageQuery): Promise<ResultPage>;
     onProgress(listener: (event: SearchProgressEvent) => void): () => void;
   };
+  trending?: {
+    discover(request: TrendingRequest): Promise<TrendingStartResult>;
+    cancel(jobId: string): Promise<{ cancelled: boolean }>;
+    latest(request: TrendingRequest): Promise<TrendingSnapshot | null>;
+    onProgress(listener: (event: TrendingProgressEvent) => void): () => void;
+  };
+}
+
+export type TrendingStartResult =
+  | { status: "started"; jobId: string }
+  | { status: "busy"; activeJobId: string }
+  | { status: "shutting-down" };
+
+export interface TrendingProgressEvent {
+  jobId: string;
+  progress: TrendingProgress;
+  snapshot: TrendingSnapshot | null;
+  error?: "discovery-failed";
 }
 
 declare global {

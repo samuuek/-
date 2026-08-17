@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { SearchPage } from "../features/search/SearchPage";
 import { PlatformAccounts } from "../features/settings/PlatformAccounts";
+import { TrendingPage } from "../features/trending/TrendingPage";
 
 const navigationItems = [
   "热门发现",
@@ -12,7 +13,9 @@ const navigationItems = [
 ];
 
 export function App() {
-  const [page, setPage] = useState<"search" | "settings">("search");
+  const [page, setPage] = useState<"trending" | "search" | "settings">("search");
+  const [searchSeed, setSearchSeed] = useState("");
+  const [currentSearchJobId, setCurrentSearchJobId] = useState<string | undefined>();
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -22,13 +25,13 @@ export function App() {
         <nav aria-label="主导航">
           {navigationItems.map((item) => (
             <a
-              className={(page === "search" && item === "主题搜索") || (page === "settings" && item === "平台与模型设置") ? "active" : undefined}
+              className={(page === "trending" && item === "热门发现") || (page === "search" && item === "主题搜索") || (page === "settings" && item === "平台与模型设置") ? "active" : undefined}
               href="#"
               key={item}
               onClick={(event) => {
-                if (item !== "主题搜索" && item !== "平台与模型设置") return;
+                if (item !== "热门发现" && item !== "主题搜索" && item !== "平台与模型设置") return;
                 event.preventDefault();
-                setPage(item === "主题搜索" ? "search" : "settings");
+                setPage(item === "热门发现" ? "trending" : item === "主题搜索" ? "search" : "settings");
               }}
             >
               {item}
@@ -38,7 +41,11 @@ export function App() {
         <p className="privacy-note">数据仅保存在此电脑</p>
       </aside>
       <main className="app-content">
-        {page === "search" ? <SearchPage /> : <PlatformAccounts />}
+        {page === "trending"
+          ? <TrendingPage currentSearchJobId={currentSearchJobId} onSearchTopic={(topic) => { setSearchSeed(topic); setPage("search"); }} />
+          : page === "search"
+            ? <SearchPage initialSearchText={searchSeed} onSearchJobStarted={setCurrentSearchJobId} />
+            : <PlatformAccounts />}
       </main>
     </div>
   );

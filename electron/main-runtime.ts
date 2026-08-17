@@ -26,6 +26,7 @@ export function initializePlatformRuntime<TSessionManager, TConnector, TSearchSe
 
 export interface ApplicationShutdownOptions {
   shutdownSearch(): Promise<void>;
+  shutdownTrending(): Promise<void>;
   closeSessions(): Promise<void>;
   closeDatabase(): void;
   quit(): void;
@@ -49,6 +50,11 @@ export function createApplicationShutdown(options: ApplicationShutdownOptions) {
         // Continue closing owned resources after a bounded search cleanup failure.
       }
       try {
+        await options.shutdownTrending();
+      } catch {
+        // Continue closing owned resources after a bounded trending cleanup failure.
+      }
+      try {
         await options.closeSessions();
       } catch {
         // Database close and final quit must still run.
@@ -67,6 +73,7 @@ export function createApplicationShutdown(options: ApplicationShutdownOptions) {
 export interface WindowCloseHandlerOptions {
   platform: NodeJS.Platform;
   waitForSearchIdle(): Promise<void>;
+  waitForTrendingIdle(): Promise<void>;
   hasOpenWindows(): boolean;
   quit(): void;
 }
@@ -75,6 +82,7 @@ export function createWindowCloseHandler(options: WindowCloseHandlerOptions) {
   return async (): Promise<void> => {
     if (options.platform === "darwin") return;
     await options.waitForSearchIdle();
+    await options.waitForTrendingIdle();
     if (!options.hasOpenWindows()) options.quit();
   };
 }

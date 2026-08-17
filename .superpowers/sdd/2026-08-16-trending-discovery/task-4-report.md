@@ -1,0 +1,39 @@
+# Task 4 report: iOS-style trending page and actions
+
+## Outcome
+
+Added the recent-hot landing page, strict typed IPC/preload bridge, persisted latest-snapshot loading, deterministic mock runtime, shared live runtime wiring, safe topic/search and video-analysis handoffs, cancellation, and shutdown draining.
+
+## TDD evidence
+
+- Page RED: `TrendingPage` did not exist, so the focused suite failed to resolve the module.
+- Navigation RED: the app still opened on search and had no topic-to-search handoff.
+- IPC RED: `electron/ipc/trending-ipc.ts` did not exist.
+- Preload RED: `window.radar.trending` was absent.
+- Early-event RED: a terminal progress event emitted before `discover()` returned its job ID was lost and left the UI running.
+- Runtime RED: shutdown and last-window close did not drain trending work.
+- E2E RED: the page rendered but no topic/video cards appeared because no main-process trending handlers were registered.
+
+## Implementation
+
+- Defaults: all platforms, seven days, Top 5; options cover all approved scopes, 24h/7d/30d/custom, and Top 5/10/20.
+- Custom ranges require both dates and reject an end before the start.
+- Topics and videos use separate iOS-style card sections, one column on narrow screens and at most two columns on wide screens.
+- Topic cards show rank, hashtag, platform coverage, related videos, total visible interactions, trend, and completeness, then prefill `#话题` in search.
+- Video cards show rank, heat, platform provenance, visible metrics, completeness, safe original link, and analysis handoff.
+- The renderer loads the exact latest matching snapshot, retains partial/paused snapshots, cancels the active job, buffers early progress by job ID, and fails closed when the preload bridge is missing.
+- IPC validates strict requests and UUID cancellations only after trusted-frame authorization. One active job is allowed, progress delivery tolerates a closing renderer, terminal snapshots are emitted only after persistence, and shutdown aborts then drains work.
+- Production shares the existing single `SessionManager` and `BrowserPolicy` across search and both live trending adapters. Mock mode uses deterministic visible records and suppresses external browser launch during E2E.
+
+## Verification
+
+- Focused UI/IPC/preload/runtime/search gate: 6 files, 38 tests passed.
+- `npm run typecheck`: passed.
+- `npm run build`: passed.
+- Focused Electron E2E: 1/1 passed, including Top 5, Top 10, topic-to-search, return, denied in-app original navigation, and analysis handoff.
+- Full Vitest: 33 files, 465 tests passed; compiled database runtime: 1/1 passed.
+- Full Electron E2E: 3/3 passed in 16.7 seconds. The first run exposed that making trending the app landing page broke the existing search workflow; restoring search as the stable landing page and navigating explicitly to trending fixed the regression while keeping all trending defaults unchanged.
+
+## NEEDS_USER_LOGIN
+
+Live Douyin/Xiaohongshu selector calibration, authenticated `limit=3` smoke tests, and manual verification/login-expiry recovery remain explicitly pending. Offline mock success is not live-platform evidence.
