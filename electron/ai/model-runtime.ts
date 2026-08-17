@@ -158,7 +158,7 @@ export class ModelRuntime {
     signal?.addEventListener("abort", forwardAbort, { once: true });
     if (signal?.aborted) forwardAbort();
     const timer = setTimeout(() => controller.abort(timeoutReason()), this.#generationTimeoutMs);
-    this.#logger.info("local-model-generation-started", { taskId: request.taskId, model: request.model });
+    this.#logger.info("local-model-generation-started");
     try {
       const response = await this.#fetch(new URL("/api/generate", this.#endpoint), {
         method: "POST",
@@ -170,12 +170,12 @@ export class ModelRuntime {
       if (!response.ok) throw new ModelResponseError(`Local model returned HTTP ${response.status}`);
       const parsed = generationResponseSchema.safeParse(await response.json().catch(() => undefined));
       if (!parsed.success) throw new ModelResponseError("Local model returned invalid JSON");
-      this.#logger.info("local-model-generation-completed", { taskId: request.taskId, model: request.model });
+      this.#logger.info("local-model-generation-completed");
       return { model: parsed.data.model ?? request.model, response: parsed.data.response };
     } catch (error) {
       if (controller.signal.aborted) throw controller.signal.reason;
       if (error instanceof ModelResponseError) throw error;
-      this.#logger.error("local-model-generation-failed", { taskId: request.taskId, model: request.model });
+      this.#logger.error("local-model-generation-failed");
       throw error;
     } finally {
       clearTimeout(timer);

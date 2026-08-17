@@ -31,7 +31,7 @@
 
 ## 日志
 
-生产日志使用结构化 allowlist，只允许事件名以及平台、错误码、数量、耗时、应用版本、连接器版本等有限诊断字段。敏感键按大小写不敏感方式递归脱敏，包括 password、cookie、authorization、token、smsCode、prompt、transcript 和 mediaPath。Error 的 message 与 stack 不输出；循环或不可序列化数据会替换为固定占位符。
+生产日志使用结构化 allowlist，只允许合法事件名以及平台、固定形式错误码、预定义数字计数、非负耗时、应用版本和连接器版本。每个字段都按独立 schema 验证；任意对象、路径、URL、Error、循环数据、不可序列化数据和不符合 schema 的值会被整体丢弃。
 
 日志不得包含密码、Cookie、Authorization、会话令牌、短信验证码、模型提示词、转写正文或临时媒体路径。如果发现日志疑似包含敏感内容，请停止分享该文件并按安全事件处理。
 

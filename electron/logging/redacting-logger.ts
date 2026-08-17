@@ -1,19 +1,28 @@
 export type LogLevel = "info" | "warn" | "error";
 
+export type LogPlatform = "douyin" | "xiaohongshu";
+export type LogCountKey =
+  | "scanned"
+  | "matched"
+  | "results"
+  | "analyses"
+  | "trendingTopics"
+  | "trendingVideos"
+  | "topics"
+  | "videos"
+  | "processed"
+  | "succeeded"
+  | "failed"
+  | "total";
+export type LogCounts = Partial<Record<LogCountKey, number>>;
+
 export interface LogFields {
-  platform?: unknown;
-  errorCode?: unknown;
-  counts?: unknown;
-  durationMs?: unknown;
-  appVersion?: unknown;
-  connectorVersion?: unknown;
-  taskId?: unknown;
-  model?: unknown;
-  exitCode?: unknown;
-  status?: unknown;
-  scope?: unknown;
-  recordCount?: unknown;
-  details?: unknown;
+  platform?: LogPlatform;
+  errorCode?: string;
+  counts?: LogCounts;
+  durationMs?: number;
+  appVersion?: string;
+  connectorVersion?: string;
 }
 
 export interface StructuredLogger {
@@ -27,72 +36,81 @@ interface LoggerOptions {
   now?(): Date;
 }
 
-const ALLOWED_FIELDS = new Set<keyof LogFields>([
-  "platform", "errorCode", "counts", "durationMs", "appVersion", "connectorVersion",
-  "taskId", "model", "exitCode", "status", "scope", "recordCount", "details",
-]);
-const SENSITIVE_KEY = /(password|cookie|authorization|token|smscode|prompt|transcript|mediapath)/i;
 const SAFE_EVENT = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const UNSERIALIZABLE = "[UNSERIALIZABLE]";
+const SAFE_ERROR_CODE = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
+const SAFE_VERSION = /^[A-Za-z0-9]+(?:[A-Za-z0-9._+-]*[A-Za-z0-9])?$/;
+const MAX_EVENT_LENGTH = 80;
+const MAX_ERROR_CODE_LENGTH = 80;
+const MAX_VERSION_LENGTH = 64;
+const COUNT_KEYS = new Set<LogCountKey>([
+  "scanned", "matched", "results", "analyses", "trendingTopics", "trendingVideos",
+  "topics", "videos", "processed", "succeeded", "failed", "total",
+]);
 
-function safeError(error: Error): Record<string, string> {
-  const result: Record<string, string> = {
-    name: /^[A-Za-z][A-Za-z0-9_.-]{0,79}$/.test(error.name) ? error.name : "Error",
-  };
-  try {
-    const code = (error as Error & { code?: unknown }).code;
-    if (typeof code === "string" && /^[A-Za-z0-9_.-]{1,80}$/.test(code)) result.code = code;
-  } catch {
-    // An Error subclass may expose a throwing getter. Omit it.
-  }
-  return result;
+function safeString(value: unknown, pattern: RegExp, maxLength: number): string | undefined {
+  return typeof value === "string" && value.length <= maxLength && pattern.test(value) ? value : undefined;
 }
 
-function sanitize(value: unknown, ancestors: Set<object>): unknown {
-  if (value === null || typeof value === "string" || typeof value === "boolean") return value;
-  if (typeof value === "number") return Number.isFinite(value) ? value : UNSERIALIZABLE;
-  if (typeof value === "bigint" || typeof value === "function" || typeof value === "symbol" || value === undefined) return UNSERIALIZABLE;
-  if (value instanceof Error) return safeError(value);
-  if (value instanceof Date) return Number.isNaN(value.getTime()) ? UNSERIALIZABLE : value.toISOString();
-  if (typeof value !== "object") return UNSERIALIZABLE;
-  if (ancestors.has(value)) return "[CIRCULAR]";
-  const nextAncestors = new Set(ancestors).add(value);
-  if (Array.isArray(value)) return value.map((item) => sanitize(item, nextAncestors));
-  const output: Record<string, unknown> = {};
+function normalizeCounts(value: unknown): LogCounts | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
   let keys: string[];
-  try { keys = Object.keys(value); } catch { return UNSERIALIZABLE; }
-  for (const key of keys) {
-    if (SENSITIVE_KEY.test(key)) {
-      output[key] = "[REDACTED]";
-      continue;
+  try { keys = Object.keys(value); } catch { return undefined; }
+  if (keys.length === 0 || keys.some((key) => !COUNT_KEYS.has(key as LogCountKey))) return undefined;
+  const normalized: LogCounts = {};
+  try {
+    for (const key of keys as LogCountKey[]) {
+      const count = (value as Record<string, unknown>)[key];
+      if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) return undefined;
+      normalized[key] = count;
     }
-    try { output[key] = sanitize((value as Record<string, unknown>)[key], nextAncestors); }
-    catch { output[key] = UNSERIALIZABLE; }
+  } catch {
+    return undefined;
   }
-  return output;
+  return normalized;
 }
 
-function allowlisted(fields: LogFields | undefined): Record<string, unknown> {
+function normalizeFields(fields: LogFields | undefined): Record<string, unknown> {
   if (fields === undefined || fields === null || typeof fields !== "object") return {};
-  const output: Record<string, unknown> = {};
-  for (const key of ALLOWED_FIELDS) {
-    try {
-      if (!Object.prototype.hasOwnProperty.call(fields, key)) continue;
-      output[key] = SENSITIVE_KEY.test(key) ? "[REDACTED]" : sanitize(fields[key], new Set());
-    } catch {
-      return {};
+  const normalized: Record<string, unknown> = {};
+  try {
+    if (Object.prototype.hasOwnProperty.call(fields, "platform") && (fields.platform === "douyin" || fields.platform === "xiaohongshu")) {
+      normalized.platform = fields.platform;
     }
+    if (Object.prototype.hasOwnProperty.call(fields, "errorCode")) {
+      const errorCode = safeString(fields.errorCode, SAFE_ERROR_CODE, MAX_ERROR_CODE_LENGTH);
+      if (errorCode !== undefined) normalized.errorCode = errorCode;
+    }
+    if (Object.prototype.hasOwnProperty.call(fields, "counts")) {
+      const counts = normalizeCounts(fields.counts);
+      if (counts !== undefined) normalized.counts = counts;
+    }
+    if (Object.prototype.hasOwnProperty.call(fields, "durationMs")
+      && typeof fields.durationMs === "number" && Number.isFinite(fields.durationMs) && fields.durationMs >= 0) {
+      normalized.durationMs = fields.durationMs;
+    }
+    if (Object.prototype.hasOwnProperty.call(fields, "appVersion")) {
+      const appVersion = safeString(fields.appVersion, SAFE_VERSION, MAX_VERSION_LENGTH);
+      if (appVersion !== undefined) normalized.appVersion = appVersion;
+    }
+    if (Object.prototype.hasOwnProperty.call(fields, "connectorVersion")) {
+      const connectorVersion = safeString(fields.connectorVersion, SAFE_VERSION, MAX_VERSION_LENGTH);
+      if (connectorVersion !== undefined) normalized.connectorVersion = connectorVersion;
+    }
+  } catch {
+    return {};
   }
-  return output;
+  return normalized;
 }
 
 export function createRedactingLogger(options: LoggerOptions = {}): StructuredLogger {
   const write = options.write ?? ((line: string) => { process.stdout.write(`${line}\n`); });
   const now = options.now ?? (() => new Date());
   const log = (level: LogLevel, event: string, fields?: LogFields) => {
-    if (!SAFE_EVENT.test(event)) return;
-    const record = { timestamp: now().toISOString(), level, event, fields: allowlisted(fields) };
-    try { write(JSON.stringify(record)); } catch {
+    try {
+      if (typeof event !== "string" || event.length > MAX_EVENT_LENGTH || !SAFE_EVENT.test(event)) return;
+      const record = { timestamp: now().toISOString(), level, event, fields: normalizeFields(fields) };
+      write(JSON.stringify(record));
+    } catch {
       // Diagnostics must never crash the product workflow.
     }
   };

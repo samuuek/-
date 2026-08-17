@@ -201,7 +201,7 @@ export class AsrSidecar {
       const onExit = (code: number | null) => {
         if (state !== "active") return;
         if (code !== 0) {
-          this.#logger.error("local-asr-process-failed", { exitCode: code });
+          this.#logger.error("local-asr-process-failed");
           settle(() => reject(new AsrSidecarError("process-failed", "Local ASR process failed")));
           return;
         }
