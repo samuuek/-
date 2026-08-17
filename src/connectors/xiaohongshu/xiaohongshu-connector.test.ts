@@ -449,6 +449,22 @@ describe("XiaohongshuConnector", () => {
     expect(page.close).toHaveBeenCalledOnce();
   });
 
+  it("collects a how-to-solve captcha guide without treating it as a verification challenge", async () => {
+    let polls = 0;
+    const page = fakePage({
+      title: "How to solve CAPTCHA tutorial/guide",
+      text: "CAPTCHA tips 搜索 笔记 作者 点赞",
+    });
+    const { connector, sessionManager } = harness(page, new BrowserPolicy({ random: () => 0 }), {
+      pollForProgress: async () => { polls += 1; },
+    });
+
+    await expect(collect(connector)).resolves.toHaveLength(2);
+    expect(polls).toBe(0);
+    expect(sessionManager.retainRecoveryPage).not.toHaveBeenCalled();
+    expect(page.close).toHaveBeenCalledOnce();
+  });
+
   it("preserves a typed page-state pause when temporary page cleanup also fails", async () => {
     const page = fakePage({ title: "安全验证", text: "请完成验证" });
     page.close.mockRejectedValueOnce(new Error("temporary page close failed"));

@@ -247,6 +247,33 @@ describe("detectPageState", () => {
       "content",
     ],
     [
+      "does not classify a how-to-solve captcha tutorial as a challenge",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "How to solve CAPTCHA tutorial/guide",
+        text: "CAPTCHA tips 搜索 视频 作者 点赞",
+      },
+      "content",
+    ],
+    [
+      "a complete-captcha prompt with system continuation context",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "Complete CAPTCHA to continue",
+        text: "",
+      },
+      "verification",
+    ],
+    [
+      "a captcha-required prompt with system access context",
+      {
+        url: "https://www.xiaohongshu.com/search_result?keyword=coffee",
+        title: "",
+        text: "CAPTCHA required to access this page",
+      },
+      "verification",
+    ],
+    [
       "normalizes full-width captcha text without losing tutorial context",
       {
         url: "https://www.douyin.com/search/coffee",
