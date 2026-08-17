@@ -2,6 +2,7 @@ import { spawn as nodeSpawn } from "node:child_process";
 import path from "node:path";
 import type { Readable } from "node:stream";
 import { z } from "zod";
+import type { StructuredLogger } from "../logging/redacting-logger";
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_TERMINATION_TIMEOUT_MS = 5_000;
@@ -43,7 +44,7 @@ interface AsrSidecarOptions {
   timeoutMs?: number;
   terminationTimeoutMs?: number;
   maxOutputBytes?: number;
-  logger?: Pick<Console, "error">;
+  logger?: Pick<StructuredLogger, "error">;
 }
 
 export interface AsrResult {
@@ -91,7 +92,7 @@ export class AsrSidecar {
   readonly #timeoutMs: number;
   readonly #terminationTimeoutMs: number;
   readonly #maxOutputBytes: number;
-  readonly #logger: Pick<Console, "error">;
+  readonly #logger: Pick<StructuredLogger, "error">;
 
   constructor(options: AsrSidecarOptions) {
     if (!path.isAbsolute(options.executable)) throw new AsrSidecarError("unsafe-path");

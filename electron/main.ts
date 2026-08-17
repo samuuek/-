@@ -45,6 +45,7 @@ import { ExportRepository } from "./db/export-repository";
 import { ExportService } from "./export/export-service";
 import { createExportInputLoader } from "./export/export-data-source";
 import { registerExportIpc, type ExportIpcLifecycle } from "./ipc/export-ipc";
+import { applicationLogger } from "./logging/redacting-logger";
 
 const useMockConnectors = shouldUseDeterministicMockRuntime({
   isPackaged: app.isPackaged,
@@ -190,6 +191,7 @@ void app.whenReady().then(async () => {
   const modelRuntime = useMockConnectors ? new MockAnalysisRuntime() : new ModelRuntime({
     endpoint: "http://127.0.0.1:11434",
     storageDirectory: path.join(app.getPath("home"), ".ollama", "models"),
+    logger: applicationLogger,
     isInstalled: async () => {
       try {
         await access(path.join(process.env.LOCALAPPDATA ?? app.getPath("home"), "Programs", "Ollama", "ollama.exe"));
@@ -204,6 +206,7 @@ void app.whenReady().then(async () => {
     ? await createLocalAsrRuntime({
         userDataDirectory: app.getPath("userData"),
         processTreeTerminator: createWindowsExactChildTreeTerminator({ systemRoot }),
+        logger: applicationLogger,
       })
     : null;
   const analysisService = new AnalysisService({

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { StructuredLogger } from "../logging/redacting-logger";
 
 export type ModelStatus = "not-installed" | "stopped" | "ready" | "error";
 
@@ -40,7 +41,7 @@ interface ModelRuntimeOptions {
   isInstalled?: () => Promise<boolean>;
   connectTimeoutMs?: number;
   generationTimeoutMs?: number;
-  logger?: Pick<Console, "info" | "error">;
+  logger?: Pick<StructuredLogger, "info" | "error">;
 }
 
 const modelsResponseSchema = z.object({
@@ -91,7 +92,7 @@ function cancelledReason(): DOMException {
   return new DOMException("Local model generation cancelled", "AbortError");
 }
 
-const silentLogger: Pick<Console, "info" | "error"> = {
+const silentLogger: Pick<StructuredLogger, "info" | "error"> = {
   info: () => undefined,
   error: () => undefined,
 };
@@ -105,7 +106,7 @@ export class ModelRuntime {
   readonly #isInstalled: () => Promise<boolean>;
   readonly #connectTimeoutMs: number;
   readonly #generationTimeoutMs: number;
-  readonly #logger: Pick<Console, "info" | "error">;
+  readonly #logger: Pick<StructuredLogger, "info" | "error">;
   readonly #active = new Map<string, AbortController>();
 
   constructor(options: ModelRuntimeOptions) {
