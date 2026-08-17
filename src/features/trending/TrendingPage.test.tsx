@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { TrendingSnapshot } from "../../services/trending-service";
+import type { TrendingStartResult } from "../../types/radar-api";
 import { TrendingPage } from "./TrendingPage";
 
 function snapshot(count = 10): TrendingSnapshot {
@@ -60,7 +61,7 @@ function snapshot(count = 10): TrendingSnapshot {
 function installTrendingApi() {
   let listener: ((event: unknown) => void) | null = null;
   const trending = {
-    discover: vi.fn(async (_request: { limit: 5 | 10 | 20 }) => ({ status: "started" as const, jobId: "00000000-0000-4000-8000-000000000002" })),
+    discover: vi.fn(async (_request: { limit: 5 | 10 | 20 }): Promise<TrendingStartResult> => ({ status: "started", jobId: "00000000-0000-4000-8000-000000000002" })),
     cancel: vi.fn(async () => ({ cancelled: true })),
     latest: vi.fn(async (request: { limit: 5 | 10 | 20 }): Promise<TrendingSnapshot | null> => snapshot(request.limit)),
     onProgress: vi.fn((next: (event: unknown) => void) => { listener = next; return () => { listener = null; }; }),
@@ -117,6 +118,20 @@ describe("TrendingPage", () => {
 
     expect(await screen.findAllByRole("article", { name: /热门视频第/ })).toHaveLength(5);
     expect(screen.getByRole("button", { name: "刷新热门" })).toBeVisible();
+  });
+
+  it("adopts a busy main-process job so it can receive progress and cancel it", async () => {
+    const { trending } = installTrendingApi();
+    trending.latest.mockResolvedValue(null);
+    trending.discover.mockResolvedValue({ status: "busy", activeJobId: "00000000-0000-4000-8000-000000000099" });
+    const user = userEvent.setup();
+    render(<TrendingPage onSearchTopic={() => undefined} />);
+    await waitFor(() => expect(trending.latest).toHaveBeenCalled());
+
+    await user.click(screen.getByRole("button", { name: "刷新热门" }));
+    await user.click(screen.getByRole("button", { name: "取消刷新" }));
+
+    expect(trending.cancel).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000099");
   });
 
   it("validates both custom dates and their order before discovery", async () => {

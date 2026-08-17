@@ -98,9 +98,19 @@ export function TrendingPage({ onSearchTopic, currentSearchJobId }: TrendingPage
         const pending = pendingProgress.current.get(started.jobId);
         pendingProgress.current.clear();
         if (pending !== undefined) applyProgress(pending);
+      } else if (started.status === "busy") {
+        activeJobId.current = started.activeJobId;
+        setJobId(started.activeJobId);
+        const pending = pendingProgress.current.get(started.activeJobId);
+        pendingProgress.current.clear();
+        if (pending !== undefined) applyProgress(pending);
+        else {
+          setRunning(true);
+          setStatus("正在接管已运行的热门发现…");
+        }
       } else {
         setRunning(false);
-        setStatus(started.status === "busy" ? "已有热门发现正在运行" : "应用正在退出，无法刷新");
+        setStatus("应用正在退出，无法刷新");
       }
     } catch {
       setRunning(false);

@@ -1,6 +1,6 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 
 describe("App", () => {
@@ -61,6 +61,50 @@ describe("App", () => {
 
     expect(screen.getByRole("link", { name: "主题搜索" })).toHaveClass("active");
     expect(screen.getByLabelText("主题或 #话题")).toHaveValue("#职场成长");
+  });
+
+  it("keeps an active trending job controllable while navigating away and back", async () => {
+    let progressListener: ((event: any) => void) | null = null;
+    const cancel = vi.fn(async () => ({ cancelled: true }));
+    Object.defineProperty(window, "radar", {
+      configurable: true,
+      value: {
+        trending: {
+          discover: async () => ({ status: "started", jobId: "00000000-0000-4000-8000-000000000009" }),
+          cancel,
+          latest: async () => null,
+          onProgress: (listener: (event: any) => void) => { progressListener = listener; return () => { progressListener = null; }; },
+        },
+        search: { start: async () => ({ status: "started", jobId: "00000000-0000-4000-8000-000000000002" }), cancel: async () => ({ cancelled: true }), listResults: async () => ({ items: [], total: 0 }), onProgress: () => () => undefined },
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole("link", { name: "热门发现" }));
+    await user.click(screen.getByRole("button", { name: "刷新热门" }));
+    expect(screen.getByRole("button", { name: "取消刷新" })).toBeVisible();
+    await user.click(screen.getByRole("link", { name: "主题搜索" }));
+    await user.click(screen.getByRole("link", { name: "热门发现" }));
+
+    await user.click(screen.getByRole("button", { name: "取消刷新" }));
+    expect(cancel).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000009");
+    expect(progressListener).not.toBeNull();
+    act(() => progressListener?.({
+      jobId: "00000000-0000-4000-8000-000000000009",
+      progress: { platform: null, phase: "cancelled", collected: 0 },
+      snapshot: {
+        id: "00000000-0000-4000-8000-000000000010",
+        request: { scope: "all", window: "7d", startAt: null, endAt: null, limit: 5 },
+        status: "cancelled",
+        pausedPlatform: null,
+        connectorVersions: {},
+        algorithmVersion: "trending-ranking-v1",
+        candidateInputs: [], videos: [], topics: [],
+        capturedAt: "2026-08-16T12:00:00.000Z",
+      },
+    }));
+    expect(screen.getByRole("status")).toHaveTextContent("刷新已取消，已保留当前结果");
   });
 
   it("opens platform account settings from the main navigation", async () => {

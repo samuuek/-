@@ -41,11 +41,12 @@ export function App() {
         <p className="privacy-note">数据仅保存在此电脑</p>
       </aside>
       <main className="app-content">
-        {page === "trending"
-          ? <TrendingPage currentSearchJobId={currentSearchJobId} onSearchTopic={(topic) => { setSearchSeed(topic); setPage("search"); }} />
-          : page === "search"
-            ? <SearchPage initialSearchText={searchSeed} onSearchJobStarted={setCurrentSearchJobId} />
-            : <PlatformAccounts />}
+        <div hidden={page !== "trending"}>
+          <TrendingPage currentSearchJobId={currentSearchJobId} onSearchTopic={(topic) => { setSearchSeed(topic); setPage("search"); }} />
+        </div>
+        {page !== "trending" && (page === "search"
+          ? <SearchPage initialSearchText={searchSeed} onSearchJobStarted={setCurrentSearchJobId} />
+          : <PlatformAccounts />)}
       </main>
     </div>
   );

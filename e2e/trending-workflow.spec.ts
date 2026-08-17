@@ -27,7 +27,7 @@ test("discovers recent hot topics and videos and follows their safe actions", as
     await expect(page.getByLabel("主题或 #话题")).toHaveValue(firstTopic ?? "");
 
     await page.getByRole("link", { name: "热门发现" }).click();
-    await expect(page.getByRole("article", { name: /热门视频第/ })).toHaveCount(5);
+    await expect(page.getByRole("article", { name: /热门视频第/ })).toHaveCount(10);
     const windowsBefore = app.windows().length;
     await page.getByRole("article", { name: /热门视频第 1 名/ }).getByRole("link", { name: "打开原视频" }).click();
     await expect.poll(() => app.windows().length).toBe(windowsBefore);

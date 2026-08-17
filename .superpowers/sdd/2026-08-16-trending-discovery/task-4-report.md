@@ -31,9 +31,16 @@ Added the recent-hot landing page, strict typed IPC/preload bridge, persisted la
 - `npm run typecheck`: passed.
 - `npm run build`: passed.
 - Focused Electron E2E: 1/1 passed, including Top 5, Top 10, topic-to-search, return, denied in-app original navigation, and analysis handoff.
-- Full Vitest: 33 files, 465 tests passed; compiled database runtime: 1/1 passed.
+- Full Vitest after review fix: 33 files, 467 tests passed; compiled database runtime: 1/1 passed.
 - Full Electron E2E: 3/3 passed in 16.7 seconds. The first run exposed that making trending the app landing page broke the existing search workflow; restoring search as the stable landing page and navigating explicitly to trending fixed the regression while keeping all trending defaults unchanged.
 
 ## NEEDS_USER_LOGIN
 
 Live Douyin/Xiaohongshu selector calibration, authenticated `limit=3` smoke tests, and manual verification/login-expiry recovery remain explicitly pending. Offline mock success is not live-platform evidence.
+
+## Review fix round 1 — navigation-safe active jobs
+
+- The app now keeps the trending page instance mounted while navigating to search/settings, so its active job ID, progress listener, cancel action, and terminal snapshot survive a round trip through another module.
+- A newly mounted renderer that receives `busy` adopts the main process `activeJobId`, enters running state, replays any buffered terminal event, and exposes cancellation instead of remaining stuck on stale data.
+- RED tests reproduced both the navigation/remount loss and busy-job non-adoption before the fix.
+- Final Electron E2E: all 3 workflows passed together in 16.0 seconds; each workflow also passed in isolation while diagnosing an intermittent Playwright worker-teardown delay.
