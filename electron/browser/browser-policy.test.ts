@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   BrowserPolicy,
   ConnectorPauseError,
+  isRetryablePlaywrightNavigationError,
   type BrowserPolicyTimer,
 } from "./browser-policy";
 
@@ -28,6 +29,23 @@ function fakeTimer(): BrowserPolicyTimer & { pendingCount(): number; scheduledDe
 }
 
 describe("BrowserPolicy", () => {
+  it.each([
+    "page.goto: net::ERR_CONNECTION_RESET at https://www.douyin.com/search",
+    "page.goto: net::ERR_NAME_NOT_RESOLVED at https://www.xiaohongshu.com/search_result",
+    "page.goto: net::ERR_INTERNET_DISCONNECTED at https://www.douyin.com/search",
+  ])("classifies only explicit Playwright network navigation failures as retryable", (message) => {
+    expect(isRetryablePlaywrightNavigationError(new Error(message))).toBe(true);
+  });
+
+  it.each([
+    new Error("page.goto: net::ERR_ABORTED at https://www.douyin.com/login"),
+    new Error("page.goto: Timeout 30000ms exceeded"),
+    new Error("selector missing"),
+    "net::ERR_CONNECTION_RESET",
+  ])("does not retry ambiguous or non-network Playwright failures", (error) => {
+    expect(isRetryablePlaywrightNavigationError(error)).toBe(false);
+  });
+
   it("waits a randomized inter-page delay within the safe range", async () => {
     vi.useFakeTimers();
     const timer = fakeTimer();

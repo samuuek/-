@@ -3,11 +3,23 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 
+type ElectronApplication = Awaited<ReturnType<typeof electron.launch>>;
+
+async function quitElectron(app: ElectronApplication): Promise<void> {
+  const process = app.process();
+  if (process.exitCode !== null) return;
+  const exited = new Promise<void>((resolve) => process.once("exit", () => resolve()));
+  await app.evaluate(({ app: electronApp }) => {
+    setTimeout(() => electronApp.quit(), 0);
+  });
+  await exited;
+}
+
 test("completes the mock acceptance workflow and restores persisted results", async ({}, testInfo) => {
   const userDataPath = testInfo.outputPath("user-data");
   mkdirSync(userDataPath, { recursive: true });
   const launch = () => electron.launch({
-    args: [".", "--mock-connectors"],
+    args: [".", "--mock-connectors", "--in-process-gpu", "--disable-gpu", "--no-sandbox"],
     env: { ...process.env, RADAR_E2E_DATA_DIR: userDataPath },
   });
   const app = await launch();
@@ -39,7 +51,7 @@ test("completes the mock acceptance workflow and restores persisted results", as
     await page.getByRole("button", { name: "取消搜索" }).click();
     await expect(page.getByRole("status")).toHaveText("搜索已取消，已保留当前结果");
   } finally {
-    await app.close();
+    await quitElectron(app);
   }
 
   const database = new Database(join(userDataPath, "video-inspiration-radar.sqlite"), { readonly: true });
@@ -61,6 +73,39 @@ test("completes the mock acceptance workflow and restores persisted results", as
     await expect(page.getByText(/^找到 (?!0 )\d+ 条$/)).toBeVisible();
     await expect(page.getByRole("article")).toHaveCount(10);
   } finally {
-    await restarted.close();
+    await quitElectron(restarted);
+  }
+});
+
+test("pauses and continues the same mock search job without network access", async ({}, testInfo) => {
+  const userDataPath = testInfo.outputPath("recovery-user-data");
+  mkdirSync(userDataPath, { recursive: true });
+  const app = await electron.launch({
+    args: [".", "--mock-connectors", "--in-process-gpu", "--disable-gpu", "--no-sandbox"],
+    env: { ...process.env, RADAR_E2E_DATA_DIR: userDataPath },
+  });
+
+  try {
+    const page = await app.firstWindow();
+    await page.getByLabel("主题或 #话题").fill("恢复验证");
+    await page.getByRole("button", { name: "开始搜索" }).click();
+    await expect(page.getByRole("heading", { name: "抖音搜索需要手动验证" })).toBeVisible();
+    await expect(page.getByText("已保留 2 条符合条件的结果")).toBeVisible();
+
+    await page.getByRole("button", { name: "继续" }).click();
+
+    await expect(page.getByRole("status")).toHaveText("搜索完成：已读取 24 条，找到 24 条");
+    await expect(page.getByRole("heading", { name: "抖音搜索需要手动验证" })).not.toBeVisible();
+  } finally {
+    await quitElectron(app);
+  }
+
+  const database = new Database(join(userDataPath, "video-inspiration-radar.sqlite"), { readonly: true });
+  try {
+    expect(database.prepare("SELECT id, status, scanned_count, matched_count FROM search_jobs").all())
+      .toEqual([expect.objectContaining({ status: "completed", scanned_count: 24, matched_count: 24 })]);
+    expect(database.prepare("SELECT COUNT(*) AS count FROM search_job_recovery").get()).toEqual({ count: 0 });
+  } finally {
+    database.close();
   }
 });

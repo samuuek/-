@@ -4,10 +4,19 @@ export const NAVIGATION_RETRY_DELAYS_MS = [2_000, 4_000, 8_000] as const;
 
 export type ConnectorPauseReason = "login-expired" | "verification-required" | "unsupported-page";
 
+export interface ConnectorPauseMetadata {
+  platform: Platform;
+  diagnostic: SearchDiagnosticCode;
+  pageUrl: string | null;
+}
+
 export class ConnectorPauseError extends Error {
   readonly name = "ConnectorPauseError";
 
-  constructor(readonly reason: ConnectorPauseReason) {
+  constructor(
+    readonly reason: ConnectorPauseReason,
+    readonly metadata?: ConnectorPauseMetadata,
+  ) {
     super(reason);
   }
 }
@@ -18,6 +27,23 @@ export interface BrowserPolicyTimer {
 }
 
 export type NavigationErrorClassifier = (error: unknown) => boolean;
+
+const RETRYABLE_PLAYWRIGHT_NETWORK_ERRORS = new Set([
+  "ERR_ADDRESS_UNREACHABLE",
+  "ERR_CONNECTION_CLOSED",
+  "ERR_CONNECTION_RESET",
+  "ERR_CONNECTION_TIMED_OUT",
+  "ERR_INTERNET_DISCONNECTED",
+  "ERR_NAME_NOT_RESOLVED",
+  "ERR_NETWORK_CHANGED",
+  "ERR_TIMED_OUT",
+]);
+
+export function isRetryablePlaywrightNavigationError(error: unknown): boolean {
+  if (!(error instanceof Error) || !error.message.startsWith("page.goto:")) return false;
+  const code = error.message.match(/net::(ERR_[A-Z_]+)/)?.[1];
+  return code !== undefined && RETRYABLE_PLAYWRIGHT_NETWORK_ERRORS.has(code);
+}
 
 export interface BrowserPolicyOptions {
   random?: () => number;
@@ -140,3 +166,5 @@ export class BrowserPolicy {
     });
   }
 }
+import type { Platform } from "../../src/domain/video";
+import type { SearchDiagnosticCode } from "../../src/connectors/platform-connector";

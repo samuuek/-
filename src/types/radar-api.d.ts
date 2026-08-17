@@ -1,6 +1,8 @@
 import type {
+  SearchDiagnosticCode,
   SearchProgress,
   SearchRequest,
+  SearchStopReason,
   SearchTerminalOutcome,
 } from "../connectors/platform-connector";
 import type { SearchResultRecord } from "../domain/video";
@@ -30,6 +32,23 @@ export type SearchStartResult =
   | { status: "started"; jobId: string }
   | { status: "busy"; activeJobId: string };
 
+export type SearchResumeResult =
+  | { status: "resumed"; jobId: string }
+  | { status: "busy"; activeJobId: string }
+  | { status: "not-resumable" };
+
+export interface SearchRecoveryNoticeState {
+  jobId: string;
+  platform: Platform;
+  reason: SearchStopReason;
+  scanned: number;
+  matched: number;
+  preservedCount: number;
+  pageUrl: string | null;
+  diagnostic: SearchDiagnosticCode;
+  resumable: boolean;
+}
+
 export interface RadarApi {
   accounts?: {
     getStatus(platform: Platform): Promise<AccountStatus>;
@@ -38,7 +57,9 @@ export interface RadarApi {
   };
   search: {
     start(request: SearchRequest): Promise<SearchStartResult>;
+    resume(jobId: string): Promise<SearchResumeResult>;
     cancel(jobId: string): Promise<{ cancelled: boolean }>;
+    getLatestRecovery(): Promise<SearchRecoveryNoticeState | null>;
     listResults(query: ResultPageQuery): Promise<ResultPage>;
     onProgress(listener: (event: SearchProgressEvent) => void): () => void;
   };

@@ -24,6 +24,7 @@ describe("ordered database migrations", () => {
     expect(database.prepare("SELECT version, name FROM schema_migrations ORDER BY version").all()).toEqual([
       { version: 1, name: "001-initial.sql" },
       { version: 2, name: "002-result-snapshots-and-outcomes.sql" },
+      { version: 3, name: "003-search-job-recovery.sql" },
     ]);
     expect(database.pragma("table_info(search_job_results)")).toEqual(expect.arrayContaining([
       expect.objectContaining({ name: "snapshot_likes" }),
@@ -32,6 +33,17 @@ describe("ordered database migrations", () => {
     ]));
     expect(database.pragma("table_info(search_jobs)")).toEqual(expect.arrayContaining([
       expect.objectContaining({ name: "terminal_reason" }),
+    ]));
+    expect(database.pragma("table_info(search_job_recovery)")).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "job_id" }),
+      expect.objectContaining({ name: "current_platform" }),
+      expect.objectContaining({ name: "resume_cursor_json" }),
+      expect.objectContaining({ name: "completed_platforms_json" }),
+      expect.objectContaining({ name: "platform_states_json" }),
+      expect.objectContaining({ name: "stop_reason" }),
+      expect.objectContaining({ name: "sanitized_page_url" }),
+      expect.objectContaining({ name: "selector_diagnostic" }),
+      expect.objectContaining({ name: "resumable" }),
     ]));
     database.close();
   });
@@ -51,6 +63,7 @@ describe("ordered database migrations", () => {
     expect(firstApplied).toEqual([
       { version: 1, name: "001-initial.sql", applied_at: expect.any(String) },
       { version: 2, name: "002-result-snapshots-and-outcomes.sql", applied_at: expect.any(String) },
+      { version: 3, name: "003-search-job-recovery.sql", applied_at: expect.any(String) },
     ]);
     reopened.close();
   });

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_FILTERS } from "../../domain/filters";
 import { videoStableKey, type SearchFilters, type SearchResultRecord } from "../../domain/video";
-import type { SearchProgressEvent } from "../../types/radar-api";
+import type { SearchProgressEvent, SearchRecoveryNoticeState } from "../../types/radar-api";
 
 export type ResultSort = "likes" | "followers" | "ratio" | "comments" | "publishedAt";
 
@@ -51,6 +51,7 @@ export function useSearchStore() {
   const [jobId, setJobId] = useState<string | null>(null);
   const [progressText, setProgressText] = useState("等待搜索");
   const [running, setRunning] = useState(false);
+  const [recovery, setRecovery] = useState<SearchRecoveryNoticeState | null>(null);
   const activeJobId = useRef<string | null>(null);
   const starting = useRef(false);
   const pendingProgress = useRef(new Map<string, SearchProgressEvent>());
@@ -71,11 +72,26 @@ export function useSearchStore() {
       setProgressText("搜索已取消，已保留当前结果");
     } else if (event.outcome.status === "paused") {
       const pausedPlatform = event.outcome.reason.platform === "douyin" ? "抖音" : "小红书";
-      setProgressText(`${pausedPlatform}登录已失效，搜索已暂停；请重新登录后重试`);
+      const code = event.outcome.reason.code;
+      setProgressText(code === "verification-required"
+        ? `${pausedPlatform}需要手动验证，搜索已暂停`
+        : `${pausedPlatform}登录已失效，搜索已暂停；请重新登录后重试`);
+      setRecovery({
+        jobId: event.jobId,
+        platform: event.outcome.reason.platform,
+        reason: code,
+        scanned: event.progress.scanned,
+        matched: event.progress.matched,
+        preservedCount: event.progress.matched,
+        pageUrl: event.outcome.reason.pageUrl ?? null,
+        diagnostic: event.outcome.reason.diagnostic ?? `${event.outcome.reason.platform}-${code}`,
+        resumable: true,
+      });
     } else {
       const failedPlatform = event.outcome.reason.platform === "douyin" ? "抖音" : "小红书";
       setProgressText(`${failedPlatform}搜索失败，请检查网络或平台状态后重试`);
     }
+    if (event.outcome !== null && event.outcome.status !== "paused") setRecovery(null);
     void refreshResults(event.jobId);
     if (event.outcome !== null) {
       setRunning(false);
@@ -85,8 +101,15 @@ export function useSearchStore() {
   }, [refreshResults]);
 
   useEffect(() => {
+    let active = true;
     void refreshResults();
-    return window.radar.search.onProgress((event) => {
+    const getLatestRecovery = window.radar.search.getLatestRecovery;
+    if (getLatestRecovery !== undefined) {
+      void getLatestRecovery().then((latest) => {
+        if (active && activeJobId.current === null && !starting.current) setRecovery(latest);
+      }).catch(() => undefined);
+    }
+    const removeProgressListener = window.radar.search.onProgress((event) => {
       if (activeJobId.current === null && starting.current) {
         pendingProgress.current.set(event.jobId, event);
         return;
@@ -94,6 +117,10 @@ export function useSearchStore() {
       if (event.jobId !== activeJobId.current) return;
       applyProgress(event);
     });
+    return () => {
+      active = false;
+      removeProgressListener();
+    };
   }, [applyProgress, refreshResults]);
 
   const sortedRecords = useMemo(() => sortVideos(records, sort), [records, sort]);
@@ -114,6 +141,7 @@ export function useSearchStore() {
     setTotal(0);
     setPage(1);
     setSelected(new Set());
+    setRecovery(null);
     const terms = parseSearchText(searchText);
     try {
       const started = await window.radar.search.start({ ...terms, filters });
@@ -135,6 +163,37 @@ export function useSearchStore() {
       starting.current = false;
     }
   }, [applyProgress, filters, refreshResults, searchText]);
+
+  const resume = useCallback(async () => {
+    if (recovery === null || !recovery.resumable || running || starting.current) return;
+    starting.current = true;
+    setRunning(true);
+    setProgressText("正在确认平台登录与验证状态…");
+    try {
+      const resumed = await window.radar.search.resume(recovery.jobId);
+      if (resumed.status === "busy") {
+        setRunning(false);
+        setProgressText("已有搜索正在运行，请等待完成或取消后重试");
+        return;
+      }
+      if (resumed.status === "not-resumable") {
+        setRunning(false);
+        setProgressText("继续搜索失败，请确认登录或验证已完成后重试");
+        return;
+      }
+      activeJobId.current = resumed.jobId;
+      setJobId(resumed.jobId);
+      const pending = pendingProgress.current.get(resumed.jobId);
+      pendingProgress.current.clear();
+      if (pending === undefined) void refreshResults(resumed.jobId);
+      else applyProgress(pending);
+    } catch {
+      setRunning(false);
+      setProgressText("继续搜索失败，请确认登录或验证已完成后重试");
+    } finally {
+      starting.current = false;
+    }
+  }, [applyProgress, recovery, refreshResults, running]);
 
   const cancel = useCallback(async () => {
     if (jobId === null) return;
@@ -172,7 +231,9 @@ export function useSearchStore() {
     toggleSelected,
     running,
     progressText,
+    recovery,
     start,
+    resume,
     cancel,
   };
 }

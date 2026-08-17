@@ -5,14 +5,26 @@ import { openDatabase } from "./db/database";
 import { VideoRepository } from "./db/video-repository";
 import { registerSearchIpc } from "./ipc/search-ipc";
 import { MockConnector } from "../src/connectors/mock-connector";
+import type { PlatformConnector } from "../src/connectors/platform-connector";
 import type { Platform, VideoRecord } from "../src/domain/video";
 import { SearchService } from "../src/services/search-service";
 import { configureWindowSecurity, isTrustedApplicationFrame } from "./security/window-security";
 import { CredentialStore } from "./security/credential-store";
 import { SessionManager, launchPlaywrightPersistentContext } from "./browser/session-manager";
 import { registerAccountIpc } from "./ipc/account-ipc";
+import {
+  BrowserPolicy,
+  isRetryablePlaywrightNavigationError,
+} from "./browser/browser-policy";
+import { DouyinConnector } from "../src/connectors/douyin/douyin-connector";
+import { XiaohongshuConnector } from "../src/connectors/xiaohongshu/xiaohongshu-connector";
+import { initializePlatformRuntime } from "./main-runtime";
 
 const useMockConnectors = process.argv.includes("--mock-connectors");
+type RuntimeSessionManager = Pick<
+  SessionManager,
+  "getStatus" | "openLogin" | "clearSession" | "getContext"
+>;
 
 if (useMockConnectors && process.env.RADAR_E2E_DATA_DIR) {
   app.setPath("userData", process.env.RADAR_E2E_DATA_DIR);
@@ -48,21 +60,11 @@ function mockRecords(platform: Platform, count: number): VideoRecord[] {
 
 const database = openDatabase(path.join(app.getPath("userData"), "video-inspiration-radar.sqlite"));
 const repository = new VideoRepository(database);
-const connectors = [
-  new MockConnector("douyin", mockRecords("douyin", 12), "authenticated", 20),
-  new MockConnector("xiaohongshu", mockRecords("xiaohongshu", 12), "authenticated", 20),
-];
 const rendererFilePath = path.join(__dirname, "..", "renderer", "index.html");
 const rendererUrl = app.isPackaged || useMockConnectors
   ? pathToFileURL(rendererFilePath).toString()
   : "http://localhost:5173/";
 let applicationWindow: BrowserWindow | null = null;
-registerSearchIpc({
-  ipcMain,
-  searchService: new SearchService(connectors, repository),
-  repository,
-  isTrustedSender: (event) => isTrustedApplicationFrame(event, applicationWindow, rendererUrl),
-});
 
 function createWindow() {
   const window = new BrowserWindow({
@@ -89,19 +91,51 @@ function createWindow() {
 }
 
 void app.whenReady().then(() => {
-  const credentialStore = new CredentialStore({
-    filePath: path.join(app.getPath("userData"), "account-metadata.bin"),
-    safeStorage,
-  });
-  const sessionManager = new SessionManager({
-    userDataDirectory: app.getPath("userData"),
-    credentialStore,
-    launchPersistentContext: launchPlaywrightPersistentContext,
-  });
-  registerAccountIpc({
-    ipcMain,
-    sessionManager,
-    isTrustedSender: (event) => isTrustedApplicationFrame(event, applicationWindow, rendererUrl),
+  initializePlatformRuntime<RuntimeSessionManager, PlatformConnector, SearchService>({
+    useMockConnectors,
+    createSessionManager: () => useMockConnectors
+      ? {
+          getStatus: async () => "authenticated" as const,
+          openLogin: async () => "authenticated" as const,
+          clearSession: async () => undefined,
+          getContext: async () => null,
+        }
+      : new SessionManager({
+          userDataDirectory: app.getPath("userData"),
+          credentialStore: new CredentialStore({
+            filePath: path.join(app.getPath("userData"), "account-metadata.bin"),
+            safeStorage,
+          }),
+          launchPersistentContext: launchPlaywrightPersistentContext,
+        }),
+    createLiveConnectors: (sessionManager) => {
+      const browserPolicy = new BrowserPolicy({
+        isRetryableNavigationError: isRetryablePlaywrightNavigationError,
+      });
+      return [
+        new DouyinConnector({ sessionManager, browserPolicy }),
+        new XiaohongshuConnector({ sessionManager, browserPolicy }),
+      ];
+    },
+    createMockConnectors: () => [
+      new MockConnector("douyin", mockRecords("douyin", 12), "authenticated", 100, {
+        pauseOnceWhenQueryIncludes: "恢复验证",
+        pauseAfterRecords: 2,
+      }),
+      new MockConnector("xiaohongshu", mockRecords("xiaohongshu", 12), "authenticated", 100),
+    ],
+    createSearchService: (connectors) => new SearchService(connectors, repository),
+    registerAccountIpc: (sessionManager) => registerAccountIpc({
+      ipcMain,
+      sessionManager,
+      isTrustedSender: (event) => isTrustedApplicationFrame(event, applicationWindow, rendererUrl),
+    }),
+    registerSearchIpc: (searchService) => registerSearchIpc({
+      ipcMain,
+      searchService,
+      repository,
+      isTrustedSender: (event) => isTrustedApplicationFrame(event, applicationWindow, rendererUrl),
+    }),
   });
   createWindow();
 

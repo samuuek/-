@@ -55,8 +55,8 @@ export class XiaohongshuSelectorDriftError extends ConnectorPauseError {
   constructor(readonly diagnostic:
     | "xiaohongshu-search-card-selector-missing"
     | "xiaohongshu-search-card-invalid"
-    | "xiaohongshu-search-no-valid-card") {
-    super("unsupported-page");
+    | "xiaohongshu-search-no-valid-card", pageUrl: string | null = null) {
+    super("unsupported-page", { platform: "xiaohongshu", diagnostic, pageUrl });
   }
 }
 
@@ -113,10 +113,31 @@ function searchUrl(request: SearchRequest): string {
   return `${XIAOHONGSHU_SEARCH_ORIGIN}/search_result?keyword=${encodeURIComponent(terms)}`;
 }
 
-function pauseForPageState(state: Exclude<PageState, "content" | "empty">): ConnectorPauseError {
-  if (state === "logged-out") return new ConnectorPauseError("login-expired");
-  if (state === "verification") return new ConnectorPauseError("verification-required");
-  return new ConnectorPauseError("unsupported-page");
+function sanitizedRecoveryPageUrl(value: string): string | null {
+  try {
+    const parsed = new URL(value);
+    if (!isOfficialXiaohongshuHttps(value)) return null;
+    return new URL(parsed.pathname, XIAOHONGSHU_SEARCH_ORIGIN).toString()
+      .replace(/\/$/, parsed.pathname === "/" ? "/" : "");
+  } catch {
+    return null;
+  }
+}
+
+function pauseForPageState(
+  state: Exclude<PageState, "content" | "empty">,
+  pageUrl: string,
+): ConnectorPauseError {
+  const reason = state === "logged-out"
+    ? "login-expired"
+    : state === "verification"
+      ? "verification-required"
+      : "unsupported-page";
+  return new ConnectorPauseError(reason, {
+    platform: "xiaohongshu",
+    diagnostic: `xiaohongshu-${reason}`,
+    pageUrl: sanitizedRecoveryPageUrl(pageUrl),
+  });
 }
 
 function isOfficialXiaohongshuHttps(url: string): boolean {
@@ -212,7 +233,7 @@ export class XiaohongshuConnector implements PlatformConnector {
       let initialAssessment = await readPageAssessment(page, signal);
       if (initialAssessment.state === "empty") return;
       if (initialAssessment.state !== "content" && !initialAssessment.transientUnsupported) {
-        throw pauseForPageState(initialAssessment.state);
+        throw pauseForPageState(initialAssessment.state, page.url());
       }
       const cards = page.locator(XIAOHONGSHU_CARD_SELECTOR);
       const seen = new Set<string>();
@@ -223,7 +244,7 @@ export class XiaohongshuConnector implements PlatformConnector {
       for (;;) {
         if (initialAssessment.state === "empty") return;
         if (initialAssessment.state !== "content" && !initialAssessment.transientUnsupported) {
-          throw pauseForPageState(initialAssessment.state);
+          throw pauseForPageState(initialAssessment.state, page.url());
         }
         if (initialAssessment.state === "content") {
           pending = await this.collectNewRecords(cards, seen, limit, signal);
@@ -232,12 +253,12 @@ export class XiaohongshuConnector implements PlatformConnector {
         }
         if (initialPolls >= this.initialPollAttempts) {
           if (initialAssessment.state === "unsupported") {
-            throw new ConnectorPauseError("unsupported-page");
+            throw pauseForPageState("unsupported", page.url());
           }
           const diagnostic = await awaitAbortable(() => cards.count(), signal) === 0 && !sawInvalidInitialCard
             ? "xiaohongshu-search-card-selector-missing"
             : "xiaohongshu-search-no-valid-card";
-          throw new XiaohongshuSelectorDriftError(diagnostic);
+          throw new XiaohongshuSelectorDriftError(diagnostic, sanitizedRecoveryPageUrl(page.url()));
         }
         await awaitAbortable(() => this.pollForProgress(signal), signal);
         initialPolls += 1;
@@ -269,7 +290,7 @@ export class XiaohongshuConnector implements PlatformConnector {
         for (let attempt = 0; attempt < this.postAdvancePollAttempts; attempt += 1) {
           const nextState = await readPageState(page, signal);
           if (nextState === "empty") return;
-          if (nextState !== "content") throw pauseForPageState(nextState);
+          if (nextState !== "content") throw pauseForPageState(nextState, page.url());
           pending = await this.collectNewRecords(cards, seen, limit - yielded, signal);
           if (pending.records.length > 0) break;
           if (attempt + 1 < this.postAdvancePollAttempts) {

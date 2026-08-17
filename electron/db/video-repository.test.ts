@@ -173,4 +173,159 @@ describe("VideoRepository", () => {
     reopened.close();
     rmSync(directory, { recursive: true, force: true });
   });
+
+  it("round-trips a paused job recovery checkpoint and its result history after restart", () => {
+    const directory = mkdtempSync(join(tmpdir(), "radar-recovery-"));
+    const filePath = join(directory, "radar.sqlite");
+    const database = openDatabase(filePath);
+    const repository = new VideoRepository(database);
+    const input = {
+      query: "职场成长",
+      hashtags: ["工作汇报"],
+      filters: {
+        platforms: ["douyin", "xiaohongshu"] as ("douyin" | "xiaohongshu")[],
+        maxFollowers: 50_000,
+        minLikes: 10_000,
+        minLikeFollowerRatio: 0.3,
+        publishedWithinDays: 90,
+        perPlatformLimit: 3,
+      },
+    };
+    const job = repository.createSearchJob(input);
+    const matchedId = repository.upsertVideo(qualifyingVideo);
+    const unmatched = {
+      ...qualifyingVideo,
+      platformVideoId: "video-002",
+      canonicalUrl: "https://www.douyin.com/video/video-002",
+      title: "相关结果",
+      followers: 90_000,
+    };
+    const unmatchedId = repository.upsertVideo(unmatched);
+    repository.recordSearchJobResult(job.id, matchedId, true, qualifyingVideo, {
+      matchType: "direct-topic",
+      matchedTerms: ["职场成长"],
+    });
+    repository.recordSearchJobResult(job.id, unmatchedId, false, unmatched, {
+      matchType: "related",
+      matchedTerms: [],
+    });
+    repository.updateSearchJobProgress(job.id, { scanned: 2, matched: 1 });
+    repository.completeSearchJob(
+      job.id,
+      {
+        status: "paused",
+        reason: {
+          code: "verification-required",
+          platform: "douyin",
+          diagnostic: "douyin-verification-required",
+          pageUrl: "https://www.douyin.com/search",
+        },
+      },
+      {
+        platform: "douyin",
+        resumeCursor: { platform: "douyin", uniqueScanned: 2, uniqueMatched: 1 },
+        completedPlatforms: [],
+        platformStates: { douyin: "paused", xiaohongshu: "pending" },
+        stopReason: "verification-required",
+        pageUrl: "https://www.douyin.com/search",
+        diagnostic: "douyin-verification-required",
+        resumable: true,
+      },
+    );
+    database.close();
+
+    const reopened = openDatabase(filePath);
+    const restored = new VideoRepository(reopened).loadSearchJobForResume(job.id);
+
+    expect(restored).toEqual({
+      id: job.id,
+      request: input,
+      scanned: 2,
+      matched: 1,
+      createdAt: job.createdAt,
+      recovery: {
+        platform: "douyin",
+        resumeCursor: { platform: "douyin", uniqueScanned: 2, uniqueMatched: 1 },
+        completedPlatforms: [],
+        platformStates: { douyin: "paused", xiaohongshu: "pending" },
+        stopReason: "verification-required",
+        pageUrl: "https://www.douyin.com/search",
+        diagnostic: "douyin-verification-required",
+        resumable: true,
+      },
+      results: [
+        { videoId: matchedId, platform: "douyin", matched: true },
+        { videoId: unmatchedId, platform: "douyin", matched: false },
+      ],
+    });
+    expect(new VideoRepository(reopened).findLatestPausedSearchJob()?.id).toBe(job.id);
+    reopened.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  it("rejects extra recovery fields before sensitive values can be persisted", () => {
+    const database = createRepository();
+    databases.push(database);
+    const job = database.repository.createSearchJob({
+      query: "职场成长",
+      hashtags: [],
+      filters: {
+        platforms: ["douyin"],
+        maxFollowers: null,
+        minLikes: null,
+        minLikeFollowerRatio: null,
+        publishedWithinDays: null,
+        perPlatformLimit: 3,
+      },
+    });
+    const safeCheckpoint = {
+      platform: "douyin",
+      resumeCursor: { platform: "douyin", uniqueScanned: 0, uniqueMatched: 0 },
+      completedPlatforms: [],
+      platformStates: { douyin: "paused", xiaohongshu: "skipped" },
+      stopReason: "login-expired",
+      pageUrl: null,
+      diagnostic: "douyin-login-expired",
+      resumable: true,
+    };
+
+    expect(() => database.repository.saveSearchJobRecovery(job.id, {
+      ...safeCheckpoint,
+      cookie: "session-secret",
+    })).toThrow();
+    expect(database.db.prepare("SELECT COUNT(*) AS count FROM search_job_recovery").get()).toEqual({ count: 0 });
+  });
+
+  it.each([
+    "https://www.douyin.com/search/%E8%81%8C%E5%9C%BA%E6%88%90%E9%95%BF",
+    "https://www.douyin.com/search?keyword=secret",
+    "https://www.douyin.com/search#secret",
+    "https://evil.example/search",
+  ])("rejects an unsanitized recovery page URL: %s", (pageUrl) => {
+    const database = createRepository();
+    databases.push(database);
+    const job = database.repository.createSearchJob({
+      query: "职场成长",
+      hashtags: [],
+      filters: {
+        platforms: ["douyin"],
+        maxFollowers: null,
+        minLikes: null,
+        minLikeFollowerRatio: null,
+        publishedWithinDays: null,
+        perPlatformLimit: 3,
+      },
+    });
+
+    expect(() => database.repository.saveSearchJobRecovery(job.id, {
+      platform: "douyin",
+      resumeCursor: { platform: "douyin", uniqueScanned: 0, uniqueMatched: 0 },
+      completedPlatforms: [],
+      platformStates: { douyin: "paused", xiaohongshu: "skipped" },
+      stopReason: "verification-required",
+      pageUrl,
+      diagnostic: "douyin-verification-required",
+      resumable: true,
+    })).toThrow();
+  });
 });

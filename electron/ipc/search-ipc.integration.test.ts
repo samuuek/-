@@ -119,7 +119,7 @@ describe("search IPC integration", () => {
     expect(page.total).toBe(2);
     expect(page.items.map((video) => video.title)).toEqual(["当前命中结果"]);
     expect(database.prepare("SELECT scanned_count, matched_count FROM search_jobs WHERE id = ?").get(started.jobId)).toEqual({
-      scanned_count: 4,
+      scanned_count: 3,
       matched_count: page.total,
     });
   });
@@ -159,6 +159,8 @@ describe("search IPC integration", () => {
 
     expect(() => handlers.get(SEARCH_CHANNELS.start)?.(untrustedEvent, validRequest)).toThrow("Unauthorized IPC sender");
     expect(() => handlers.get(SEARCH_CHANNELS.cancel)?.(untrustedEvent, "00000000-0000-4000-8000-000000000000")).toThrow("Unauthorized IPC sender");
+    expect(() => handlers.get(SEARCH_CHANNELS.resume)?.(untrustedEvent, "00000000-0000-4000-8000-000000000000")).toThrow("Unauthorized IPC sender");
+    expect(() => handlers.get(SEARCH_CHANNELS.latestRecovery)?.(untrustedEvent, undefined)).toThrow("Unauthorized IPC sender");
     expect(() => handlers.get(SEARCH_CHANNELS.listResults)?.(untrustedEvent, { limit: 10, offset: 0 })).toThrow("Unauthorized IPC sender");
     expect(database.prepare("SELECT COUNT(*) AS count FROM search_jobs").get()).toEqual({ count: 0 });
   });
@@ -236,7 +238,15 @@ describe("search IPC integration", () => {
     {
       name: "paused",
       connector: new MockConnector("douyin", [], "expired"),
-      expected: { status: "paused", reason: { code: "login-expired", platform: "douyin" } },
+      expected: {
+        status: "paused",
+        reason: {
+          code: "login-expired",
+          platform: "douyin",
+          diagnostic: "douyin-login-expired",
+          pageUrl: null,
+        },
+      },
     },
     {
       name: "failed",
@@ -245,7 +255,15 @@ describe("search IPC integration", () => {
         async checkLogin() { return "authenticated" as const; },
         async *search() { throw new Error("cookie=secret-token <html>private</html>"); },
       },
-      expected: { status: "failed", reason: { code: "platform-error", platform: "douyin" } },
+      expected: {
+        status: "failed",
+        reason: {
+          code: "platform-error",
+          platform: "douyin",
+          diagnostic: "douyin-platform-error",
+          pageUrl: null,
+        },
+      },
     },
   ])("persists and emits a sanitized typed $name outcome", async ({ connector, expected }) => {
     const directory = mkdtempSync(join(tmpdir(), "radar-search-ipc-outcome-"));

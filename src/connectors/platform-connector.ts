@@ -6,14 +6,56 @@ export interface SearchRequest {
   filters: SearchFilters;
 }
 
+export const SEARCH_DIAGNOSTIC_CODES = [
+  "douyin-login-expired",
+  "douyin-verification-required",
+  "douyin-unsupported-page",
+  "douyin-platform-error",
+  "douyin-search-card-selector-missing",
+  "douyin-search-card-invalid",
+  "douyin-search-no-valid-card",
+  "xiaohongshu-login-expired",
+  "xiaohongshu-verification-required",
+  "xiaohongshu-unsupported-page",
+  "xiaohongshu-platform-error",
+  "xiaohongshu-search-card-selector-missing",
+  "xiaohongshu-search-card-invalid",
+  "xiaohongshu-search-no-valid-card",
+] as const;
+
+export type SearchDiagnosticCode = typeof SEARCH_DIAGNOSTIC_CODES[number];
+export type SearchPlatformState = "pending" | "running" | "paused" | "completed" | "failed" | "skipped";
+export type SearchStopReason = "login-expired" | "verification-required" | "unsupported-page" | "platform-error";
+
+export interface SearchRecoveryCheckpoint {
+  platform: Platform;
+  resumeCursor: {
+    platform: Platform;
+    uniqueScanned: number;
+    uniqueMatched: number;
+  };
+  completedPlatforms: Platform[];
+  platformStates: Record<Platform, SearchPlatformState>;
+  stopReason: SearchStopReason;
+  pageUrl: string | null;
+  diagnostic: SearchDiagnosticCode;
+  resumable: boolean;
+}
+
+interface SearchTerminalDiagnostic {
+  diagnostic?: SearchDiagnosticCode;
+  pageUrl?: string | null;
+}
+
 export type SearchTerminalReason =
-  | { code: "login-expired"; platform: Platform }
-  | { code: "platform-error"; platform: Platform }
+  | ({ code: "login-expired"; platform: Platform } & SearchTerminalDiagnostic)
+  | ({ code: "verification-required"; platform: Platform } & SearchTerminalDiagnostic)
+  | ({ code: "platform-error"; platform: Platform } & SearchTerminalDiagnostic)
   | { code: "cancelled-by-user" };
 
 export type SearchTerminalOutcome =
   | { status: "completed"; reason: null }
-  | { status: "paused"; reason: Extract<SearchTerminalReason, { code: "login-expired" }> }
+  | { status: "paused"; reason: Extract<SearchTerminalReason, { code: "login-expired" | "verification-required" }> }
   | { status: "cancelled"; reason: Extract<SearchTerminalReason, { code: "cancelled-by-user" }> }
   | { status: "failed"; reason: Extract<SearchTerminalReason, { code: "platform-error" }> };
 

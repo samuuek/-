@@ -33,6 +33,11 @@ function installRadarApi(records: SearchResultRecord[]) {
     start: vi.fn().mockResolvedValue({ status: "started", jobId: "00000000-0000-4000-8000-000000000000" }),
     cancel: vi.fn().mockResolvedValue({ cancelled: true }),
     listResults: vi.fn().mockResolvedValue({ items: records, total: records.length }),
+    resume: vi.fn().mockResolvedValue({
+      status: "resumed",
+      jobId: "00000000-0000-4000-8000-000000000000",
+    }),
+    getLatestRecovery: vi.fn().mockResolvedValue(null),
     onProgress: vi.fn((listener: (event: SearchProgressEvent) => void) => {
       progressListener = listener;
       return () => undefined;
@@ -298,5 +303,153 @@ describe("SearchPage", () => {
 
     expect(await screen.findByText("已有搜索正在运行，请等待完成或取消后重试")).toBeVisible();
     expect(screen.getByRole("button", { name: "开始搜索" })).toBeEnabled();
+  });
+
+  it("loads the latest paused job after restart and continues the same job", async () => {
+    const search = installRadarApi([completeVideo]);
+    search.getLatestRecovery.mockResolvedValue({
+      jobId: "00000000-0000-4000-8000-000000000000",
+      platform: "douyin",
+      reason: "verification-required",
+      scanned: 7,
+      matched: 4,
+      preservedCount: 4,
+      pageUrl: "https://www.douyin.com/search",
+      diagnostic: "douyin-verification-required",
+      resumable: true,
+    });
+    const user = userEvent.setup();
+    render(<SearchPage />);
+    const continueButton = await screen.findByRole("button", { name: "继续" });
+
+    await user.click(continueButton);
+
+    expect(search.resume).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000000");
+    act(() => {
+      search.emitProgress({
+        jobId: "10000000-0000-4000-8000-000000000000",
+        progress: { platform: "xiaohongshu", phase: "complete", scanned: 99, matched: 88 },
+        outcome: { status: "completed", reason: null },
+      });
+    });
+    expect(screen.queryByText(/已读取 99 条/)).not.toBeInTheDocument();
+    act(() => {
+      search.emitProgress({
+        jobId: "00000000-0000-4000-8000-000000000000",
+        progress: { platform: "xiaohongshu", phase: "complete", scanned: 9, matched: 6 },
+        outcome: { status: "completed", reason: null },
+      });
+    });
+    expect(await screen.findByText("搜索完成：已读取 9 条，找到 6 条")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "继续" })).not.toBeInTheDocument();
+  });
+
+  it("enters running state before resume returns and keeps recovery after resume failure", async () => {
+    const search = installRadarApi([]);
+    search.getLatestRecovery.mockResolvedValue({
+      jobId: "00000000-0000-4000-8000-000000000000",
+      platform: "xiaohongshu",
+      reason: "login-expired",
+      scanned: 3,
+      matched: 2,
+      preservedCount: 2,
+      pageUrl: null,
+      diagnostic: "xiaohongshu-login-expired",
+      resumable: true,
+    });
+    let rejectResume!: (error: Error) => void;
+    search.resume.mockImplementation(() => new Promise((_, reject) => { rejectResume = reject; }));
+    const user = userEvent.setup();
+    render(<SearchPage />);
+
+    await user.click(await screen.findByRole("button", { name: "继续" }));
+
+    expect(screen.getByRole("button", { name: "继续中…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "搜索中…" })).toBeDisabled();
+    rejectResume(new Error("account still expired"));
+    expect(await screen.findByText("继续搜索失败，请确认登录或验证已完成后重试")).toBeVisible();
+    expect(screen.getByRole("button", { name: "继续" })).toBeEnabled();
+    expect(screen.getByRole("heading", { name: "小红书登录已失效" })).toBeVisible();
+  });
+
+  it.each([
+    {
+      result: { status: "busy" as const, activeJobId: "10000000-0000-4000-8000-000000000000" },
+      copy: "已有搜索正在运行，请等待完成或取消后重试",
+    },
+    {
+      result: { status: "not-resumable" as const },
+      copy: "继续搜索失败，请确认登录或验证已完成后重试",
+    },
+  ])("keeps the recovery card for a $result.status resume response", async ({ result, copy }) => {
+    const search = installRadarApi([]);
+    search.getLatestRecovery.mockResolvedValue({
+      jobId: "00000000-0000-4000-8000-000000000000",
+      platform: "douyin",
+      reason: "verification-required",
+      scanned: 2,
+      matched: 2,
+      preservedCount: 2,
+      pageUrl: "https://www.douyin.com/search",
+      diagnostic: "douyin-verification-required",
+      resumable: true,
+    });
+    search.resume.mockResolvedValue(result);
+    const user = userEvent.setup();
+    render(<SearchPage />);
+
+    await user.click(await screen.findByRole("button", { name: "继续" }));
+
+    expect(await screen.findByText(copy)).toBeVisible();
+    expect(screen.getByRole("button", { name: "继续" })).toBeEnabled();
+    expect(screen.getByRole("heading", { name: "抖音搜索需要手动验证" })).toBeVisible();
+  });
+
+  it("keeps the recovery card when resume pauses again for login", async () => {
+    const search = installRadarApi([]);
+    search.getLatestRecovery.mockResolvedValue({
+      jobId: "00000000-0000-4000-8000-000000000000",
+      platform: "douyin",
+      reason: "verification-required",
+      scanned: 1,
+      matched: 1,
+      preservedCount: 1,
+      pageUrl: "https://www.douyin.com/search",
+      diagnostic: "douyin-verification-required",
+      resumable: true,
+    });
+    const user = userEvent.setup();
+    render(<SearchPage />);
+    await user.click(await screen.findByRole("button", { name: "继续" }));
+
+    act(() => {
+      search.emitProgress({
+        jobId: "00000000-0000-4000-8000-000000000000",
+        progress: {
+          platform: "douyin",
+          phase: "paused",
+          scanned: 1,
+          matched: 1,
+          reason: {
+            code: "login-expired",
+            platform: "douyin",
+            diagnostic: "douyin-login-expired",
+            pageUrl: null,
+          },
+        },
+        outcome: {
+          status: "paused",
+          reason: {
+            code: "login-expired",
+            platform: "douyin",
+            diagnostic: "douyin-login-expired",
+            pageUrl: null,
+          },
+        },
+      });
+    });
+
+    expect(await screen.findByRole("heading", { name: "抖音登录已失效" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "继续" })).toBeEnabled();
   });
 });

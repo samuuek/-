@@ -8,6 +8,12 @@ import type {
   VideoRecord,
 } from "../../src/domain/video";
 import type { SearchTerminalOutcome } from "../../src/connectors/platform-connector";
+import {
+  SEARCH_DIAGNOSTIC_CODES,
+  type SearchRecoveryCheckpoint,
+  type SearchRequest,
+} from "../../src/connectors/platform-connector";
+import { z } from "zod";
 
 export interface ListVideosQuery {
   limit: number;
@@ -43,6 +49,87 @@ export interface SearchJobProgress {
 
 export type SearchJobStatus = "running" | "completed" | "paused" | "cancelled" | "failed";
 export type CompletedSearchJobStatus = Exclude<SearchJobStatus, "running">;
+
+export interface SearchJobResultState {
+  videoId: number;
+  platform: Platform;
+  matched: boolean;
+}
+
+export interface ResumableSearchJob {
+  id: string;
+  request: SearchRequest;
+  scanned: number;
+  matched: number;
+  createdAt: string;
+  recovery: SearchRecoveryCheckpoint;
+  results: SearchJobResultState[];
+}
+
+const platformSchema = z.enum(["douyin", "xiaohongshu"]);
+const platformStateSchema = z.enum(["pending", "running", "paused", "completed", "failed", "skipped"]);
+const resumeCursorSchema = z.object({
+  platform: platformSchema,
+  uniqueScanned: z.number().int().nonnegative(),
+  uniqueMatched: z.number().int().nonnegative(),
+}).strict();
+const recoveryCheckpointSchema = z.object({
+  platform: platformSchema,
+  resumeCursor: resumeCursorSchema,
+  completedPlatforms: z.array(platformSchema).max(2),
+  platformStates: z.object({
+    douyin: platformStateSchema,
+    xiaohongshu: platformStateSchema,
+  }).strict(),
+  stopReason: z.enum(["login-expired", "verification-required", "unsupported-page", "platform-error"]),
+  pageUrl: z.string().url().max(2_048).nullable(),
+  diagnostic: z.enum(SEARCH_DIAGNOSTIC_CODES),
+  resumable: z.boolean(),
+}).strict().superRefine((checkpoint, context) => {
+  if (checkpoint.resumeCursor.platform !== checkpoint.platform) {
+    context.addIssue({ code: "custom", message: "Resume cursor platform must match the paused platform" });
+  }
+  if (checkpoint.resumeCursor.uniqueMatched > checkpoint.resumeCursor.uniqueScanned) {
+    context.addIssue({ code: "custom", message: "Matched count cannot exceed scanned count" });
+  }
+  if (new Set(checkpoint.completedPlatforms).size !== checkpoint.completedPlatforms.length) {
+    context.addIssue({ code: "custom", message: "Completed platforms must be unique" });
+  }
+  const expectedResumable = checkpoint.stopReason === "login-expired"
+    || checkpoint.stopReason === "verification-required";
+  if (checkpoint.resumable !== expectedResumable) {
+    context.addIssue({ code: "custom", message: "Only login and verification pauses are resumable" });
+  }
+  if (!checkpoint.diagnostic.startsWith(`${checkpoint.platform}-`)) {
+    context.addIssue({ code: "custom", message: "Diagnostic platform must match recovery platform" });
+  }
+  if (checkpoint.pageUrl !== null && !isSanitizedOfficialPageUrl(checkpoint.platform, checkpoint.pageUrl)) {
+    context.addIssue({ code: "custom", message: "Recovery URL must be sanitized and official" });
+  }
+});
+
+const storedFiltersSchema = z.object({
+  platforms: z.array(platformSchema).min(1).max(2),
+  maxFollowers: z.number().finite().nonnegative().nullable(),
+  minLikes: z.number().finite().nonnegative().nullable(),
+  minLikeFollowerRatio: z.number().finite().nonnegative().nullable(),
+  publishedWithinDays: z.number().int().positive().max(3_650).nullable(),
+  perPlatformLimit: z.number().int().min(1).max(200),
+}).strict();
+
+function isSanitizedOfficialPageUrl(platform: Platform, value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    const expectedHost = platform === "douyin" ? "www.douyin.com" : "www.xiaohongshu.com";
+    if (parsed.protocol !== "https:" || parsed.hostname !== expectedHost || parsed.search !== "" || parsed.hash !== "") {
+      return false;
+    }
+    if (platform === "douyin" && parsed.pathname.startsWith("/search/")) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 interface VideoRow {
   platform: Platform;
@@ -322,17 +409,162 @@ export class VideoRepository {
     `).run(progress.scanned, progress.matched, id);
   }
 
-  completeSearchJob(id: string, outcome: SearchTerminalOutcome): void {
+  completeSearchJob(id: string, outcome: SearchTerminalOutcome, recovery?: unknown): void {
+    this.database.transaction(() => {
+      this.database.prepare(`
+        UPDATE search_jobs
+        SET status = ?, terminal_reason = ?, completed_at = ?
+        WHERE id = ?
+      `).run(
+        outcome.status,
+        outcome.reason === null ? null : JSON.stringify(outcome.reason),
+        new Date().toISOString(),
+        id,
+      );
+      if (recovery === undefined || recovery === null) {
+        this.database.prepare("DELETE FROM search_job_recovery WHERE job_id = ?").run(id);
+      } else {
+        this.saveSearchJobRecovery(id, recovery);
+      }
+    })();
+  }
+
+  saveSearchJobRecovery(id: string, value: unknown): SearchRecoveryCheckpoint {
+    const recovery = recoveryCheckpointSchema.parse(value) as SearchRecoveryCheckpoint;
     this.database.prepare(`
-      UPDATE search_jobs
-      SET status = ?, terminal_reason = ?, completed_at = ?
-      WHERE id = ?
+      INSERT INTO search_job_recovery (
+        job_id, current_platform, resume_cursor_json, completed_platforms_json,
+        platform_states_json, stop_reason, sanitized_page_url, selector_diagnostic,
+        resumable, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(job_id) DO UPDATE SET
+        current_platform = excluded.current_platform,
+        resume_cursor_json = excluded.resume_cursor_json,
+        completed_platforms_json = excluded.completed_platforms_json,
+        platform_states_json = excluded.platform_states_json,
+        stop_reason = excluded.stop_reason,
+        sanitized_page_url = excluded.sanitized_page_url,
+        selector_diagnostic = excluded.selector_diagnostic,
+        resumable = excluded.resumable,
+        updated_at = excluded.updated_at
     `).run(
-      outcome.status,
-      outcome.reason === null ? null : JSON.stringify(outcome.reason),
-      new Date().toISOString(),
       id,
+      recovery.platform,
+      JSON.stringify(recovery.resumeCursor),
+      JSON.stringify(recovery.completedPlatforms),
+      JSON.stringify(recovery.platformStates),
+      recovery.stopReason,
+      recovery.pageUrl,
+      recovery.diagnostic,
+      recovery.resumable ? 1 : 0,
+      new Date().toISOString(),
     );
+    return recovery;
+  }
+
+  loadSearchJobForResume(id: string): ResumableSearchJob | null {
+    const row = this.database.prepare(`
+      SELECT
+        job.id,
+        job.query,
+        job.hashtags_json,
+        job.filters_json,
+        job.scanned_count,
+        job.matched_count,
+        job.created_at,
+        recovery.current_platform,
+        recovery.resume_cursor_json,
+        recovery.completed_platforms_json,
+        recovery.platform_states_json,
+        recovery.stop_reason,
+        recovery.sanitized_page_url,
+        recovery.selector_diagnostic,
+        recovery.resumable
+      FROM search_jobs AS job
+      JOIN search_job_recovery AS recovery ON recovery.job_id = job.id
+      WHERE job.id = ? AND job.status = 'paused' AND recovery.resumable = 1
+    `).get(id) as {
+      id: string;
+      query: string;
+      hashtags_json: string;
+      filters_json: string;
+      scanned_count: number;
+      matched_count: number;
+      created_at: string;
+      current_platform: Platform;
+      resume_cursor_json: string;
+      completed_platforms_json: string;
+      platform_states_json: string;
+      stop_reason: SearchRecoveryCheckpoint["stopReason"];
+      sanitized_page_url: string | null;
+      selector_diagnostic: SearchRecoveryCheckpoint["diagnostic"];
+      resumable: number;
+    } | undefined;
+    if (row === undefined) return null;
+
+    const request = {
+      query: row.query,
+      hashtags: z.array(z.string().trim().min(1).max(80)).max(20).parse(JSON.parse(row.hashtags_json)),
+      filters: storedFiltersSchema.parse(JSON.parse(row.filters_json)),
+    };
+    const recovery = recoveryCheckpointSchema.parse({
+      platform: row.current_platform,
+      resumeCursor: JSON.parse(row.resume_cursor_json),
+      completedPlatforms: JSON.parse(row.completed_platforms_json),
+      platformStates: JSON.parse(row.platform_states_json),
+      stopReason: row.stop_reason,
+      pageUrl: row.sanitized_page_url,
+      diagnostic: row.selector_diagnostic,
+      resumable: row.resumable === 1,
+    }) as SearchRecoveryCheckpoint;
+    const results = this.database.prepare(`
+      SELECT result.video_id, video.platform, result.matched
+      FROM search_job_results AS result
+      JOIN videos AS video ON video.id = result.video_id
+      WHERE result.job_id = ?
+      ORDER BY result.position ASC
+    `).all(id) as Array<{ video_id: number; platform: Platform; matched: number }>;
+
+    return {
+      id: row.id,
+      request,
+      scanned: row.scanned_count,
+      matched: row.matched_count,
+      createdAt: row.created_at,
+      recovery,
+      results: results.map((result) => ({
+        videoId: result.video_id,
+        platform: result.platform,
+        matched: result.matched === 1,
+      })),
+    };
+  }
+
+  findLatestPausedSearchJob(): ResumableSearchJob | null {
+    const row = this.database.prepare(`
+      SELECT job.id
+      FROM search_jobs AS job
+      JOIN search_job_recovery AS recovery ON recovery.job_id = job.id
+      WHERE job.status = 'paused' AND recovery.resumable = 1
+      ORDER BY job.created_at DESC, job.rowid DESC
+      LIMIT 1
+    `).get() as { id: string } | undefined;
+    return row === undefined ? null : this.loadSearchJobForResume(row.id);
+  }
+
+  markSearchJobRunning(id: string): boolean {
+    const result = this.database.prepare(`
+      UPDATE search_jobs
+      SET status = 'running', terminal_reason = NULL, completed_at = NULL
+      WHERE id = ?
+        AND status = 'paused'
+        AND EXISTS (
+          SELECT 1
+          FROM search_job_recovery
+          WHERE job_id = search_jobs.id AND resumable = 1
+        )
+    `).run(id);
+    return result.changes === 1;
   }
 
   private upsertAuthor(record: VideoRecord): number {

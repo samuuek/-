@@ -98,14 +98,15 @@ describe("SearchService", () => {
     expect(events).toEqual([
       "douyin:login",
       "douyin:search:start",
+      "douyin:search:end",
       "xiaohongshu:login",
       "xiaohongshu:search:start",
       "xiaohongshu:search:end",
     ]);
     expect(database.repository.listVideos({ limit: 10, offset: 0 })).toHaveLength(2);
-    expect(summary).toMatchObject({ scanned: 3, matched: 2, outcome: { status: "completed", reason: null } });
+    expect(summary).toMatchObject({ scanned: 2, matched: 2, outcome: { status: "completed", reason: null } });
     expect(progress).toContain("douyin:checking-login:0:0");
-    expect(progress).toContain("xiaohongshu:complete:3:2");
+    expect(progress).toContain("xiaohongshu:complete:2:2");
   });
 
   it("caps each connector independently", async () => {
@@ -291,7 +292,7 @@ describe("SearchService", () => {
       (_record, matched, videoId) => observed.push({ matched, videoId }),
     );
 
-    expect(summary).toMatchObject({ scanned: 3, matched: 1 });
+    expect(summary).toMatchObject({ scanned: 1, matched: 1 });
     expect(observed).toEqual([
       { matched: false, videoId: observed[0]?.videoId },
       { matched: true, videoId: observed[0]?.videoId },
@@ -381,7 +382,12 @@ describe("SearchService", () => {
 
     expect(summary.outcome).toEqual({
       status: "failed",
-      reason: { code: "platform-error", platform: "douyin" },
+      reason: {
+        code: "platform-error",
+        platform: "douyin",
+        diagnostic: "douyin-platform-error",
+        pageUrl: null,
+      },
     });
     expect(JSON.stringify(summary)).not.toContain("session-secret");
     expect(JSON.stringify(summary)).not.toContain("<html>");

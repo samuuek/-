@@ -7,10 +7,13 @@ import type {
   SearchTerminalOutcome,
 } from "../../src/connectors/platform-connector";
 import type { SearchService } from "../../src/services/search-service";
+import type { SearchResumeContext } from "../../src/services/search-service";
 
 export const SEARCH_CHANNELS = {
   start: "radar:search:start",
+  resume: "radar:search:resume",
   cancel: "radar:search:cancel",
+  latestRecovery: "radar:search:latest-recovery",
   listResults: "radar:search:list-results",
   progress: "radar:search:progress",
 } as const;
@@ -33,6 +36,8 @@ const searchRequestSchema = z.object({
   { message: "A query or hashtag is required" },
 );
 const cancelRequestSchema = z.string().uuid();
+const resumeRequestSchema = z.string().uuid();
+const latestRecoveryRequestSchema = z.undefined();
 const listResultsQuerySchema = z.object({
   jobId: z.string().uuid().optional(),
   limit: z.number().int().min(1).max(1_000),
@@ -47,6 +52,14 @@ export function parseCancelRequest(value: unknown): string {
   return cancelRequestSchema.parse(value);
 }
 
+export function parseResumeRequest(value: unknown): string {
+  return resumeRequestSchema.parse(value);
+}
+
+export function parseLatestRecoveryRequest(value: unknown): undefined {
+  return latestRecoveryRequestSchema.parse(value);
+}
+
 export function parseListResultsQuery(value: unknown): { jobId?: string; limit: number; offset: number } {
   return listResultsQuerySchema.parse(value);
 }
@@ -57,7 +70,8 @@ interface RegisterSearchIpcOptions {
   repository: Pick<
     VideoRepository,
     "createSearchJob" | "updateSearchJobProgress" | "completeSearchJob" |
-    "recordSearchJobResult" | "listSearchJobResults" | "findLatestSearchJobId"
+    "recordSearchJobResult" | "listSearchJobResults" | "findLatestSearchJobId" |
+    "loadSearchJobForResume" | "findLatestPausedSearchJob" | "markSearchJobRunning"
   >;
   isTrustedSender(event: IpcMainInvokeEvent): boolean;
 }
@@ -68,49 +82,43 @@ export function registerSearchIpc({ ipcMain, searchService, repository, isTruste
     if (!isTrustedSender(event)) throw new Error("Unauthorized IPC sender");
   };
 
-  ipcMain.handle(SEARCH_CHANNELS.start, (event, rawRequest: unknown) => {
-    assertTrustedSender(event);
-    const request = parseSearchRequest(rawRequest);
-    if (activeSearch !== null) {
-      return { status: "busy" as const, activeJobId: activeSearch.jobId };
-    }
-    const job = repository.createSearchJob(request);
-    const controller = new AbortController();
-    activeSearch = { jobId: job.id, controller };
-    let latestProgress: SearchProgress = {
-      platform: request.filters.platforms[0],
-      phase: "checking-login",
-      scanned: 0,
-      matched: 0,
-    };
-
+  const runSearch = (
+    event: IpcMainInvokeEvent,
+    jobId: string,
+    request: SearchRequest,
+    controller: AbortController,
+    initialProgress: SearchProgress,
+    resume?: SearchResumeContext,
+  ) => {
+    let latestProgress = initialProgress;
     void searchService.run(
       request,
       controller.signal,
       (progress) => {
         latestProgress = progress;
-        repository.updateSearchJobProgress(job.id, progress);
+        repository.updateSearchJobProgress(jobId, progress);
         event.sender.send(SEARCH_CHANNELS.progress, {
-          jobId: job.id,
+          jobId,
           progress,
           outcome: null,
         });
       },
       (record, matched, videoId, metadata) => repository.recordSearchJobResult(
-        job.id,
+        jobId,
         videoId,
         matched,
         record,
         metadata,
       ),
+      resume,
     ).then((summary) => {
-      repository.updateSearchJobProgress(job.id, summary);
-      repository.completeSearchJob(job.id, summary.outcome);
+      repository.updateSearchJobProgress(jobId, summary);
+      repository.completeSearchJob(jobId, summary.outcome, summary.recovery);
       const phase: SearchProgress["phase"] = summary.outcome.status === "completed"
         ? "complete"
         : summary.outcome.status;
       event.sender.send(SEARCH_CHANNELS.progress, {
-        jobId: job.id,
+        jobId,
         progress: {
           ...latestProgress,
           phase,
@@ -123,19 +131,93 @@ export function registerSearchIpc({ ipcMain, searchService, repository, isTruste
     }).catch(() => {
       const outcome: SearchTerminalOutcome = {
         status: "failed",
-        reason: { code: "platform-error", platform: latestProgress.platform },
+        reason: {
+          code: "platform-error",
+          platform: latestProgress.platform,
+          diagnostic: `${latestProgress.platform}-platform-error`,
+          pageUrl: null,
+        },
       };
-      repository.completeSearchJob(job.id, outcome);
+      repository.completeSearchJob(jobId, outcome);
       event.sender.send(SEARCH_CHANNELS.progress, {
-        jobId: job.id,
+        jobId,
         progress: { ...latestProgress, phase: "failed", reason: outcome.reason },
         outcome,
       });
     }).finally(() => {
-      if (activeSearch?.jobId === job.id) activeSearch = null;
+      if (activeSearch?.jobId === jobId) activeSearch = null;
     });
+  };
+
+  ipcMain.handle(SEARCH_CHANNELS.start, (event, rawRequest: unknown) => {
+    assertTrustedSender(event);
+    const request = parseSearchRequest(rawRequest);
+    if (activeSearch !== null) {
+      return { status: "busy" as const, activeJobId: activeSearch.jobId };
+    }
+    const job = repository.createSearchJob(request);
+    const controller = new AbortController();
+    activeSearch = { jobId: job.id, controller };
+    const initialProgress: SearchProgress = {
+      platform: request.filters.platforms[0],
+      phase: "checking-login",
+      scanned: 0,
+      matched: 0,
+    };
+
+    runSearch(event, job.id, request, controller, initialProgress);
 
     return { status: "started" as const, jobId: job.id };
+  });
+
+  ipcMain.handle(SEARCH_CHANNELS.resume, (event, rawJobId: unknown) => {
+    assertTrustedSender(event);
+    const jobId = parseResumeRequest(rawJobId);
+    if (activeSearch !== null) {
+      return { status: "busy" as const, activeJobId: activeSearch.jobId };
+    }
+    const stored = repository.loadSearchJobForResume(jobId);
+    if (stored === null || !repository.markSearchJobRunning(jobId)) {
+      return { status: "not-resumable" as const };
+    }
+    const controller = new AbortController();
+    activeSearch = { jobId, controller };
+    runSearch(
+      event,
+      jobId,
+      stored.request,
+      controller,
+      {
+        platform: stored.recovery.platform,
+        phase: "checking-login",
+        scanned: stored.results.length,
+        matched: stored.results.filter((result) => result.matched).length,
+      },
+      {
+        startedAt: new Date(stored.createdAt),
+        completedPlatforms: stored.recovery.completedPlatforms,
+        existingResults: stored.results,
+      },
+    );
+    return { status: "resumed" as const, jobId };
+  });
+
+  ipcMain.handle(SEARCH_CHANNELS.latestRecovery, (event, rawRequest: unknown) => {
+    assertTrustedSender(event);
+    parseLatestRecoveryRequest(rawRequest);
+    const stored = repository.findLatestPausedSearchJob();
+    if (stored === null) return null;
+    return {
+      jobId: stored.id,
+      platform: stored.recovery.platform,
+      reason: stored.recovery.stopReason,
+      scanned: stored.scanned,
+      matched: stored.matched,
+      preservedCount: stored.matched,
+      pageUrl: stored.recovery.pageUrl,
+      diagnostic: stored.recovery.diagnostic,
+      resumable: stored.recovery.resumable,
+    };
   });
 
   ipcMain.handle(SEARCH_CHANNELS.cancel, (event, rawJobId: unknown) => {

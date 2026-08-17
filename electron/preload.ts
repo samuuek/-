@@ -3,7 +3,9 @@ import type { RadarApi, SearchProgressEvent } from "../src/types/radar-api";
 
 const SEARCH_CHANNELS = {
   start: "radar:search:start",
+  resume: "radar:search:resume",
   cancel: "radar:search:cancel",
+  latestRecovery: "radar:search:latest-recovery",
   listResults: "radar:search:list-results",
   progress: "radar:search:progress",
 } as const;
@@ -22,7 +24,9 @@ const radarApi: RadarApi = {
   },
   search: {
     start: (request) => ipcRenderer.invoke(SEARCH_CHANNELS.start, request),
+    resume: (jobId) => ipcRenderer.invoke(SEARCH_CHANNELS.resume, jobId),
     cancel: (jobId) => ipcRenderer.invoke(SEARCH_CHANNELS.cancel, jobId),
+    getLatestRecovery: () => ipcRenderer.invoke(SEARCH_CHANNELS.latestRecovery),
     listResults: (query) => ipcRenderer.invoke(SEARCH_CHANNELS.listResults, query),
     onProgress: (listener) => {
       const handler = (_event: Electron.IpcRendererEvent, progress: SearchProgressEvent) => listener(progress);

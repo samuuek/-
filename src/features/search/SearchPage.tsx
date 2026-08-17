@@ -4,6 +4,7 @@ import { ResultList } from "./ResultList";
 import { SearchControls } from "./SearchControls";
 import { useSearchStore, type ResultSort } from "./search-store";
 import { usePlatformAccountStatuses } from "../settings/PlatformAccounts";
+import { SearchRecoveryNotice } from "./SearchRecoveryNotice";
 
 export function SearchPage() {
   const store = useSearchStore();
@@ -58,6 +59,14 @@ export function SearchPage() {
         platformStatuses={platformStatuses}
         platformStatusesLoaded={accountState.loaded}
       />
+
+      {store.recovery !== null && (
+        <SearchRecoveryNotice
+          recovery={store.recovery}
+          running={store.running}
+          onResume={() => void store.resume()}
+        />
+      )}
 
       <div className="progress-strip" role="status">{store.progressText}</div>
 

@@ -279,6 +279,24 @@ describe("XiaohongshuConnector", () => {
     });
   });
 
+  it("removes the Xiaohongshu search query and hash from recovery metadata", async () => {
+    const page = fakePage({
+      url: "https://www.xiaohongshu.com/search_result?keyword=%E7%A7%81%E5%AF%86%E8%AF%8D&source=private#token",
+      title: "安全验证",
+      text: "请完成验证",
+    });
+    const { connector } = harness(page);
+
+    await expect(collect(connector)).rejects.toMatchObject({
+      reason: "verification-required",
+      metadata: {
+        platform: "xiaohongshu",
+        diagnostic: "xiaohongshu-verification-required",
+        pageUrl: "https://www.xiaohongshu.com/search_result",
+      },
+    });
+  });
+
   it("does not let a stuck close delay a primary pause beyond the cleanup timeout", async () => {
     vi.useFakeTimers();
     try {
