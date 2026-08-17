@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { openDatabase } from "./database";
 import { TrendingRepository } from "./trending-repository";
-import type { TrendingSnapshot } from "../../src/services/trending-service";
+import type { NewTrendingSnapshot } from "../../src/services/trending-service";
+import { aggregateTrendingTopics, rankTrendingVideos } from "../../src/services/trending-ranking";
+import type { TrendingVideoCandidate } from "../../src/domain/trending";
 
 const request = {
   scope: "all" as const,
@@ -15,31 +17,38 @@ const request = {
   limit: 5 as const,
 };
 
-function snapshot(capturedAt: string, heatScore: number): Omit<TrendingSnapshot, "id"> {
+function snapshot(capturedAt: string, heatScore: number): NewTrendingSnapshot {
+  const candidateInput: TrendingVideoCandidate = {
+    platform: "douyin",
+    platformVideoId: "video-1",
+    canonicalUrl: "https://www.douyin.com/video/video-1",
+    authorPlatformId: "author-1",
+    authorName: "作者",
+    authorUrl: "https://www.douyin.com/user/author-1",
+    title: "标题",
+    body: null,
+    contentType: "视频",
+    hashtags: ["热门"],
+    publishedAt: "2026-08-16T00:00:00.000Z",
+    followers: 100,
+    likes: 200,
+    comments: 10,
+    collections: null,
+    shares: null,
+    capturedAt: "2026-08-16T01:00:00.000Z",
+    windowHours: 168,
+  };
+  const { windowHours: _windowHours, ...videoInput } = candidateInput;
   return {
     request,
     status: "completed",
     pausedPlatform: null,
     connectorVersions: { douyin: "douyin-visible-v1", xiaohongshu: "xhs-visible-v2" },
+    algorithmVersion: "trending-ranking-v1",
+    candidateInputs: [candidateInput],
     capturedAt,
     videos: [{
-      platform: "douyin",
-      platformVideoId: "video-1",
-      canonicalUrl: "https://www.douyin.com/video/video-1",
-      authorPlatformId: "author-1",
-      authorName: "作者",
-      authorUrl: "https://www.douyin.com/user/author-1",
-      title: "标题",
-      body: null,
-      contentType: "视频",
-      hashtags: ["热门"],
-      publishedAt: "2026-08-16T00:00:00.000Z",
-      followers: 100,
-      likes: 200,
-      comments: 10,
-      collections: null,
-      shares: null,
-      capturedAt: "2026-08-16T01:00:00.000Z",
+      ...videoInput,
       videoKey: "douyin:video-1",
       rank: 1,
       likeFollowerRatio: 2,
@@ -105,11 +114,77 @@ describe("TrendingRepository", () => {
     expect(store.getLatest({ ...request, scope: "douyin" })).toBeNull();
   });
 
+  it("does not let a new save claim the legacy partial algorithm format", () => {
+    const { repository: store } = repository();
+
+    expect(() => store.saveSnapshot({
+      ...snapshot("2026-08-16T02:00:00.000Z", 0.5),
+      algorithmVersion: "trending-ranking-v1-legacy-top-n",
+    } as unknown as NewTrendingSnapshot)).toThrow();
+  });
+
   it("rejects malformed persisted JSON instead of weakening the database boundary", () => {
     const { database, repository: store } = repository();
     store.saveSnapshot(snapshot("2026-08-16T02:00:00.000Z", 0.5));
     database.prepare("UPDATE trending_discovery_snapshots SET snapshot_json = ?").run('{"unexpected":true}');
 
     expect(() => store.getLatest(request)).toThrow();
+  });
+
+  it("strictly upgrades a format-1 snapshot without claiming its truncated inputs are fully reproducible", () => {
+    const { database, repository: store } = repository();
+    const current = snapshot("2026-08-16T02:00:00.000Z", 0.5);
+    const { algorithmVersion: _algorithmVersion, candidateInputs: _candidateInputs, ...legacy } = current;
+    const legacyWithId = { ...legacy, id: "00000000-0000-4000-8000-000000000001" };
+    database.prepare(`
+      INSERT INTO trending_discovery_snapshots (
+        id, request_key, request_json, snapshot_json, status, captured_at
+      ) VALUES (?, ?, ?, ?, ?, ?)
+    `).run(
+      legacyWithId.id,
+      JSON.stringify(request),
+      JSON.stringify(request),
+      JSON.stringify(legacyWithId),
+      legacyWithId.status,
+      legacyWithId.capturedAt,
+    );
+
+    const restored = store.getLatest(request)!;
+
+    expect(restored.algorithmVersion).toBe("trending-ranking-v1-legacy-top-n");
+    expect(restored.candidateInputs).toHaveLength(1);
+    expect(restored.videos).toEqual(legacyWithId.videos);
+    expect(restored.topics).toEqual(legacyWithId.topics);
+  });
+
+  it("reopens a snapshot and reproduces the same Top 5 videos and topics from every original candidate", () => {
+    const directory = mkdtempSync(join(tmpdir(), "radar-trending-restart-"));
+    const filePath = join(directory, "radar.sqlite");
+    const first = openDatabase(filePath);
+    const candidates: TrendingVideoCandidate[] = Array.from({ length: 8 }, (_, index) => ({
+      ...snapshot("2026-08-16T12:00:00.000Z", 1).candidateInputs[0],
+      platformVideoId: `candidate-${index}`,
+      canonicalUrl: `https://www.douyin.com/video/candidate-${index}`,
+      likes: index + 1,
+      comments: index,
+      hashtags: ["shared", `topic-${index}`],
+    }));
+    const ranked = rankTrendingVideos(candidates, new Date("2026-08-16T12:00:00.000Z"));
+    new TrendingRepository(first).saveSnapshot({
+      ...snapshot("2026-08-16T12:00:00.000Z", 1),
+      candidateInputs: candidates,
+      videos: ranked.slice(0, 5),
+      topics: aggregateTrendingTopics(ranked).slice(0, 5),
+    });
+    first.close();
+
+    const reopened = openDatabase(filePath);
+    resources.push({ database: reopened, directory });
+    const restored = new TrendingRepository(reopened).getLatest(request)!;
+    const reranked = rankTrendingVideos(restored.candidateInputs, new Date(restored.capturedAt));
+
+    expect(restored.candidateInputs).toHaveLength(8);
+    expect(reranked.slice(0, 5)).toEqual(restored.videos);
+    expect(aggregateTrendingTopics(reranked).slice(0, 5)).toEqual(restored.topics);
   });
 });

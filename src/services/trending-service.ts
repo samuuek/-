@@ -46,19 +46,25 @@ export function parseTrendingRequest(input: unknown): TrendingRequest {
 }
 
 export type TrendingSnapshotStatus = "completed" | "paused" | "cancelled";
+export const TRENDING_RANKING_VERSION = "trending-ranking-v1" as const;
+export const LEGACY_TRENDING_RANKING_VERSION = "trending-ranking-v1-legacy-top-n" as const;
+export type TrendingAlgorithmVersion = typeof TRENDING_RANKING_VERSION | typeof LEGACY_TRENDING_RANKING_VERSION;
 
 export interface NewTrendingSnapshot {
   request: TrendingRequest;
   status: TrendingSnapshotStatus;
   pausedPlatform: Platform | null;
   connectorVersions: Partial<Record<Platform, string>>;
+  algorithmVersion: typeof TRENDING_RANKING_VERSION;
+  candidateInputs: TrendingVideoCandidate[];
   videos: TrendingVideo[];
   topics: TrendingTopic[];
   capturedAt: string;
 }
 
-export interface TrendingSnapshot extends NewTrendingSnapshot {
+export interface TrendingSnapshot extends Omit<NewTrendingSnapshot, "algorithmVersion"> {
   id: string;
+  algorithmVersion: TrendingAlgorithmVersion;
 }
 
 const completenessSchema = z.object({
@@ -110,6 +116,11 @@ const trendingVideoSchema = z.object({
   completeness: completenessSchema,
 }).strict();
 
+const trendingCandidateSchema = z.object({
+  ...videoRecordShape,
+  windowHours: z.number().finite().positive(),
+}).strict();
+
 const trendingTopicSchema = z.object({
   rank: z.number().int().positive(),
   name: z.string().min(1),
@@ -126,17 +137,30 @@ const connectorVersionsSchema = z.object({
   xiaohongshu: z.string().min(1).max(200).optional(),
 }).strict();
 
-export const newTrendingSnapshotSchema = z.object({
+const trendingSnapshotBodySchema = z.object({
   request: trendingRequestSchema,
   status: z.enum(["completed", "paused", "cancelled"]),
   pausedPlatform: platformSchema.nullable(),
   connectorVersions: connectorVersionsSchema,
+  algorithmVersion: z.enum([TRENDING_RANKING_VERSION, LEGACY_TRENDING_RANKING_VERSION]),
+  candidateInputs: z.array(trendingCandidateSchema).max(1_000),
   videos: z.array(trendingVideoSchema).max(20),
   topics: z.array(trendingTopicSchema).max(20),
   capturedAt: isoDateTimeSchema,
 }).strict();
 
-export const trendingSnapshotSchema = newTrendingSnapshotSchema.extend({
+export const newTrendingSnapshotSchema = trendingSnapshotBodySchema.extend({
+  algorithmVersion: z.literal(TRENDING_RANKING_VERSION),
+}).strict();
+
+export const trendingSnapshotSchema = trendingSnapshotBodySchema.extend({
+  id: z.string().uuid(),
+}).strict();
+
+export const legacyTrendingSnapshotSchema = trendingSnapshotBodySchema.omit({
+  algorithmVersion: true,
+  candidateInputs: true,
+}).extend({
   id: z.string().uuid(),
 }).strict();
 
@@ -166,7 +190,7 @@ function throwIfAborted(signal: AbortSignal): void {
   if (signal.aborted) throw abortError();
 }
 
-function windowHours(request: TrendingRequest): number {
+export function trendingWindowHours(request: TrendingRequest): number {
   if (request.window === "24h") return 24;
   if (request.window === "7d") return 7 * 24;
   if (request.window === "30d") return 30 * 24;
@@ -185,14 +209,14 @@ function selectedPlatforms(request: TrendingRequest): Platform[] {
 }
 
 function isInsideWindow(record: VideoRecord, request: TrendingRequest, reference: Date): boolean {
-  if (record.publishedAt === null) return true;
+  if (record.publishedAt === null) return false;
   const publishedAt = Date.parse(record.publishedAt);
-  if (!Number.isFinite(publishedAt)) return true;
+  if (!Number.isFinite(publishedAt)) return false;
   if (request.window === "custom") {
     return publishedAt >= Date.parse(request.startAt!) && publishedAt <= Date.parse(request.endAt!);
   }
   const endAt = reference.getTime();
-  const startAt = endAt - windowHours(request) * 3_600_000;
+  const startAt = endAt - trendingWindowHours(request) * 3_600_000;
   return publishedAt >= startAt && publishedAt <= endAt;
 }
 
@@ -266,27 +290,32 @@ export class TrendingService {
     } catch (error) {
       if (signal.aborted || (error instanceof Error && error.name === "AbortError")) {
         status = "cancelled";
-        emit("cancelled");
       } else if (error instanceof ConnectorPauseError) {
         status = "paused";
         pausedPlatform = error.metadata?.platform ?? currentPlatform;
-        emit("paused");
       } else {
         throw error;
       }
     }
 
-    emit("ranking");
+    if (status === "completed" && signal.aborted) status = "cancelled";
+    if (status === "completed") {
+      emit("ranking");
+      if (signal.aborted) status = "cancelled";
+    }
     const candidates: TrendingVideoCandidate[] = [...records.values()].map((record) => ({
       ...record,
-      windowHours: windowHours(request),
+      windowHours: trendingWindowHours(request),
     }));
     const ranked = rankTrendingVideos(candidates, scoreReference);
+    if (signal.aborted) status = "cancelled";
     const snapshot = this.snapshots.saveSnapshot(newTrendingSnapshotSchema.parse({
       request,
       status,
       pausedPlatform,
       connectorVersions,
+      algorithmVersion: TRENDING_RANKING_VERSION,
+      candidateInputs: candidates,
       videos: ranked.slice(0, request.limit),
       topics: aggregateTrendingTopics(ranked).slice(0, request.limit),
       capturedAt: capturedAt.toISOString(),

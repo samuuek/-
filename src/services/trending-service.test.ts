@@ -173,7 +173,7 @@ describe("TrendingService", () => {
     expect(result.connectorVersions).toEqual({ douyin: "local-search-job", xiaohongshu: "local-search-job" });
   });
 
-  it("excludes locally stored records whose known publication date is outside the selected window", async () => {
+  it("excludes missing, invalid, and out-of-window publication dates from a 24-hour discovery", async () => {
     const localItems = [
       { ...record("douyin", "recent", 20), matchType: "direct-topic" as const, matchedTerms: ["职场"] },
       {
@@ -182,6 +182,8 @@ describe("TrendingService", () => {
         matchType: "direct-topic" as const,
         matchedTerms: ["职场"],
       },
+      { ...record("douyin", "missing", 300), publishedAt: null, matchType: "related" as const, matchedTerms: [] },
+      { ...record("douyin", "invalid", 400), publishedAt: "not-a-date", matchType: "related" as const, matchedTerms: [] },
     ];
     const local = {
       listSearchJobResults(): VideoResultPage {
@@ -195,6 +197,30 @@ describe("TrendingService", () => {
     );
 
     expect(result.videos.map((item) => item.videoKey)).toEqual(["douyin:recent"]);
+  });
+
+  it("excludes missing and invalid publication dates from a custom discovery range", async () => {
+    const localItems = [
+      {
+        ...record("douyin", "inside", 20),
+        publishedAt: "2026-07-01T00:00:00.000Z",
+        matchType: "direct-topic" as const,
+        matchedTerms: ["职场"],
+      },
+      { ...record("douyin", "missing", 300), publishedAt: null, matchType: "related" as const, matchedTerms: [] },
+      { ...record("douyin", "invalid", 400), publishedAt: "not-a-date", matchType: "related" as const, matchedTerms: [] },
+    ];
+    const local = { listSearchJobResults: () => ({ items: localItems, total: localItems.length }) };
+
+    const result = await new TrendingService([], new MemorySnapshots(), local, () => NOW).discover({
+      scope: "current-topic",
+      searchJobId: "job-42",
+      window: "custom",
+      startAt: "2026-06-24T00:00:00.000Z",
+      endAt: "2026-07-01T00:00:00.000Z",
+    }, new AbortController().signal);
+
+    expect(result.videos.map((item) => item.videoKey)).toEqual(["douyin:inside"]);
   });
 
   it("uses a custom range end as the freshness reference for historical discovery", async () => {
@@ -239,6 +265,37 @@ describe("TrendingService", () => {
     expect(snapshots.saved).toEqual([result]);
   });
 
+  it("stores every normalization candidate and an algorithm version while keeping Top 5 display output", async () => {
+    const items = Array.from({ length: 8 }, (_, index) => record("douyin", `candidate-${index}`, index + 1, ["shared"]));
+    const service = new TrendingService([
+      new RecordingTrendingConnector("douyin", items, []),
+      new RecordingTrendingConnector("xiaohongshu", [], []),
+    ], new MemorySnapshots(), noLocalResults(), () => NOW);
+
+    const result = await service.discover({}, new AbortController().signal);
+
+    expect(result.videos).toHaveLength(5);
+    expect(result.candidateInputs.map((item) => item.platformVideoId)).toEqual(items.map((item) => item.platformVideoId));
+    expect(result.algorithmVersion).toBe("trending-ranking-v1");
+  });
+
+  it("emits a paused terminal update once only after the partial snapshot is saved and never ranks afterward", async () => {
+    const snapshots = new MemorySnapshots();
+    const phases: string[] = [];
+    const service = new TrendingService([
+      new RecordingTrendingConnector("douyin", [record("douyin", "partial-progress", 50)], [], 1),
+      new RecordingTrendingConnector("xiaohongshu", [], []),
+    ], snapshots, noLocalResults(), () => NOW);
+
+    await service.discover({}, new AbortController().signal, (progress) => {
+      phases.push(progress.phase);
+      if (progress.phase === "paused") expect(snapshots.saved).toHaveLength(1);
+    });
+
+    expect(phases.filter((phase) => phase === "paused")).toHaveLength(1);
+    expect(phases).not.toContain("ranking");
+  });
+
   it("stops on abort, preserves collected candidates, and does not start the next connector", async () => {
     const snapshots = new MemorySnapshots();
     const controller = new AbortController();
@@ -263,5 +320,26 @@ describe("TrendingService", () => {
     expect(result.videos.map((item) => item.videoKey)).toEqual(["douyin:kept"]);
     expect(events).toEqual([]);
     expect(snapshots.saved).toEqual([result]);
+  });
+
+  it("turns an onProgress abort at the ranking boundary into a persisted cancelled snapshot", async () => {
+    const snapshots = new MemorySnapshots();
+    const controller = new AbortController();
+    const phases: string[] = [];
+    const service = new TrendingService([
+      new RecordingTrendingConnector("douyin", [record("douyin", "boundary", 10)], []),
+      new RecordingTrendingConnector("xiaohongshu", [], []),
+    ], snapshots, noLocalResults(), () => NOW);
+
+    const result = await service.discover({}, controller.signal, (progress) => {
+      phases.push(progress.phase);
+      if (progress.phase === "ranking") controller.abort();
+      if (progress.phase === "cancelled") expect(snapshots.saved).toHaveLength(1);
+    });
+
+    expect(result.status).toBe("cancelled");
+    expect(snapshots.saved[0].status).toBe("cancelled");
+    expect(phases).not.toContain("completed");
+    expect(phases.filter((phase) => phase === "cancelled")).toHaveLength(1);
   });
 });
