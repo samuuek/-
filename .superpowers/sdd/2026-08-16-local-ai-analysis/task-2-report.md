@@ -49,3 +49,17 @@ Implemented caption-first transcript acquisition, an app-owned temporary media l
 - TypeScript typecheck: passed.
 - Production build: passed.
 - Full workspace verification is intentionally serialized behind the concurrently owned Task 3 run and will be recorded after that work reaches a stable commit.
+
+## Review fix round 2
+
+- Entering `terminating` now synchronously replaces the active child/stdout/stderr error handlers with termination-period sinks before the process-tree helper can yield.
+- Errors emitted while abort or timeout termination is pending cannot become unhandled events or expose their contents.
+- The three temporary sinks are removed when tree exit is confirmed or the termination deadline settles, so repeated calls do not accumulate listeners.
+
+### Round 2 TDD and verification evidence
+
+- RED: the abort and timeout cases both threw synchronously when the child emitted `error` while the tree terminator was pending.
+- Focused GREEN: 3 files, 34 tests passed.
+- Full workspace Vitest: 41 files, 558 tests passed.
+- TypeScript typecheck: passed.
+- Production build: passed.

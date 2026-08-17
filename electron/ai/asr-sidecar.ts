@@ -121,7 +121,17 @@ export class AsrSidecar {
       let outputBytes = 0;
       let state: "active" | "terminating" | "settled" = "active";
       let terminationTimer: ReturnType<typeof setTimeout> | null = null;
-      const consumeLateError = () => undefined;
+      const consumeTerminationError = () => undefined;
+      const attachTerminationErrorSinks = () => {
+        child.on("error", consumeTerminationError);
+        child.stdout.on("error", consumeTerminationError);
+        child.stderr.on("error", consumeTerminationError);
+      };
+      const detachTerminationErrorSinks = () => {
+        child.removeListener("error", consumeTerminationError);
+        child.stdout.removeListener("error", consumeTerminationError);
+        child.stderr.removeListener("error", consumeTerminationError);
+      };
       const detachActiveListeners = () => {
         clearTimeout(operationTimer);
         signal.removeEventListener("abort", onAbort);
@@ -135,12 +145,8 @@ export class AsrSidecar {
         if (state === "settled") return;
         state = "settled";
         detachActiveListeners();
+        detachTerminationErrorSinks();
         if (terminationTimer !== null) clearTimeout(terminationTimer);
-        // Keep error sinks because EventEmitter emits unhandled `error` events
-        // even after the operation has already produced its public result.
-        child.on("error", consumeLateError);
-        child.stdout.on("error", consumeLateError);
-        child.stderr.on("error", consumeLateError);
         callback();
       };
       const terminate = (
@@ -150,6 +156,9 @@ export class AsrSidecar {
         if (state !== "active") return;
         state = "terminating";
         detachActiveListeners();
+        // Install sinks synchronously in the same turn that removes the active
+        // listeners; the managed tree may emit errors until exit is confirmed.
+        attachTerminationErrorSinks();
         const termination = Promise.resolve().then(() => this.#processTreeTerminator(child, reason));
         terminationTimer = setTimeout(() => {
           settle(() => reject(new AsrSidecarError(

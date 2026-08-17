@@ -6,3 +6,4 @@
 - Task 2 — caption-first transcript acquisition, unique app-owned temporary media leases, bounded cleanup/startup expiry, and a no-shell local ASR sidecar; RED/GREEN and final verification recorded in `task-2-report.md`.
 - Task 2 review round 1 — added confirmed whole-process-tree termination, claim-before-delete cleanup, retryable deadline gates, and safe retention when process exit cannot be confirmed.
 - Task 3 — strict evidence-bounded analysis schema/service plus migration 006 and persistent analysis history/latest APIs; RED/GREEN and verification recorded in `task-3-report.md`.
+- Task 2 review round 2 — synchronously consume child/stdout/stderr errors throughout pending ASR tree termination and remove the temporary sinks at settlement.

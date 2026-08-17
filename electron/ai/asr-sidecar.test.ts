@@ -53,9 +53,15 @@ describe("AsrSidecar", () => {
     await vi.advanceTimersByTimeAsync(50);
     expect(processTreeTerminator).toHaveBeenCalledWith(child, "timeout");
     expect(settled).toBe(false);
+    expect(() => child.emit("error", new Error("pending child error"))).not.toThrow();
+    expect(() => child.stdout.emit("error", new Error("pending stdout error"))).not.toThrow();
+    expect(() => child.stderr.emit("error", new Error("pending stderr error"))).not.toThrow();
     confirmTreeExit();
     await expect(observed).resolves.toMatchObject({ status: "rejected", error: { code: "timeout" } });
     expect(child.kill).not.toHaveBeenCalled();
+    expect(child.listenerCount("error")).toBe(0);
+    expect(child.stdout.listenerCount("error")).toBe(0);
+    expect(child.stderr.listenerCount("error")).toBe(0);
   });
 
   it("aborts immediately, kills the child, and handles a late process error", async () => {
@@ -76,12 +82,15 @@ describe("AsrSidecar", () => {
     await Promise.resolve();
     expect(settled).toBe(false);
     expect(processTreeTerminator).toHaveBeenCalledWith(child, "abort");
+    expect(() => child.emit("error", new Error("pending child path"))).not.toThrow();
+    expect(() => child.stdout.emit("error", new Error("pending stdout path"))).not.toThrow();
+    expect(() => child.stderr.emit("error", new Error("pending stderr transcript"))).not.toThrow();
     confirmTreeExit();
     await expect(observed).resolves.toMatchObject({ status: "rejected", error: { name: "AbortError" } });
     expect(child.kill).not.toHaveBeenCalled();
-    child.emit("error", new Error("late sensitive path"));
-    child.stdout.emit("error", new Error("late stdout path"));
-    child.stderr.emit("error", new Error("late stderr transcript"));
+    expect(child.listenerCount("error")).toBe(0);
+    expect(child.stdout.listenerCount("error")).toBe(0);
+    expect(child.stderr.listenerCount("error")).toBe(0);
   });
 
   it("does not miss an abort that happens while the child is being spawned", async () => {
