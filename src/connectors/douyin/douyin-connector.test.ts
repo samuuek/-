@@ -57,6 +57,7 @@ interface FakePageOptions {
   textAfterScroll?: string;
   cards?: Element[];
   initialCardCount?: number;
+  cardCountAtScroll?: (scrollCount: number) => number;
 }
 
 function fakePage(options: FakePageOptions = {}) {
@@ -67,7 +68,7 @@ function fakePage(options: FakePageOptions = {}) {
   const goto = vi.fn(async () => undefined);
   const scroll = vi.fn(async () => {
     scrollCount += 1;
-    availableCards = null;
+    if (options.cardCountAtScroll === undefined) availableCards = null;
   });
   const resolve = <T>(value: T | (() => T), fallback: T): T =>
     typeof value === "function" ? (value as () => T)() : (value ?? fallback);
@@ -84,7 +85,7 @@ function fakePage(options: FakePageOptions = {}) {
         };
       }
       return {
-        count: vi.fn(async () => availableCards ?? cards.length),
+        count: vi.fn(async () => options.cardCountAtScroll?.(scrollCount) ?? availableCards ?? cards.length),
         nth: (index: number) => ({
           isVisible: vi.fn(async () => cards[index]?.getAttribute("data-hidden") !== "true"),
           evaluate: vi.fn(async (reader: (element: Element) => unknown) => reader(cards[index]!)),
@@ -252,6 +253,83 @@ describe("DouyinConnector", () => {
     })) records.push(record);
 
     expect(records.map((record) => record.platformVideoId)).toEqual(["7345678901234567891"]);
+  });
+
+  it("advances past an all-seen first screen and yields a newly revealed video", async () => {
+    const [first, second] = fixtureCards();
+    const page = fakePage({ cards: [first!, second!], initialCardCount: 1 });
+    const policy = new BrowserPolicy({ random: () => 0 });
+    vi.spyOn(policy, "waitBeforeNext").mockResolvedValue(1_800);
+    const { connector } = harness(page, policy, {
+      initialPollAttempts: 1,
+      postAdvancePollAttempts: 1,
+      pollForProgress: async () => undefined,
+    });
+
+    const records = [];
+    for await (const record of connector.search(request, new AbortController().signal, {
+      platform: "douyin",
+      uniqueScanned: 1,
+      uniqueMatched: 1,
+      seenKeys: ["id:7345678901234567890"],
+    })) records.push(record);
+
+    expect(records.map((record) => record.platformVideoId)).toEqual(["7345678901234567891"]);
+    expect(page._scrollCount()).toBe(1);
+  });
+
+  it("traverses a 49-video replay prefix for more than two scrolls before yielding the final video", async () => {
+    const [template] = fixtureCards();
+    const ids = Array.from({ length: 50 }, (_, index) => (7345678901234567800n + BigInt(index)).toString());
+    const page = fakePage({
+      cards: ids.map((id) => cardWithVideoId(template!, id)),
+      cardCountAtScroll: (scrollCount) => Math.min(50, 10 + scrollCount * 10),
+    });
+    const policy = new BrowserPolicy({ random: () => 0 });
+    vi.spyOn(policy, "waitBeforeNext").mockResolvedValue(1_800);
+    const { connector } = harness(page, policy, {
+      initialPollAttempts: 1,
+      postAdvancePollAttempts: 1,
+      pollForProgress: async () => undefined,
+    });
+
+    const records = [];
+    for await (const record of connector.search({
+      ...request,
+      filters: { ...request.filters, perPlatformLimit: 50 },
+    }, new AbortController().signal, {
+      platform: "douyin",
+      uniqueScanned: 49,
+      uniqueMatched: 49,
+      seenKeys: ids.slice(0, 49).map((id) => `id:${id}`),
+    })) records.push(record);
+
+    expect(records.map((record) => record.platformVideoId)).toEqual([ids[49]]);
+    expect(page._scrollCount()).toBe(4);
+  });
+
+  it("ends a fully replayed result set normally after a bounded number of no-progress scrolls", async () => {
+    const [first] = fixtureCards();
+    const page = fakePage({ cards: [first!] });
+    const policy = new BrowserPolicy({ random: () => 0 });
+    vi.spyOn(policy, "waitBeforeNext").mockResolvedValue(1_800);
+    const { connector } = harness(page, policy, {
+      initialPollAttempts: 1,
+      postAdvancePollAttempts: 1,
+      pollForProgress: async () => undefined,
+    });
+
+    const records = [];
+    for await (const record of connector.search(request, new AbortController().signal, {
+      platform: "douyin",
+      uniqueScanned: 1,
+      uniqueMatched: 1,
+      seenKeys: ["id:7345678901234567890"],
+    })) records.push(record);
+
+    expect(records).toEqual([]);
+    expect(page._scrollCount()).toBe(2);
+    expect(page.close).toHaveBeenCalledOnce();
   });
 
   it("preserves a typed page-state pause when retention and fallback cleanup both fail", async () => {

@@ -19,6 +19,20 @@ function recoveryPageStub() {
   };
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(turns = 10): Promise<void> {
+  for (let turn = 0; turn < turns; turn += 1) await Promise.resolve();
+}
+
 function metadataStoreStub() {
   const statuses = new Map<Platform, "logged-out" | "authenticated" | "expired" | "verification-required">();
   return {
@@ -128,6 +142,143 @@ describe("SessionManager platform isolation", () => {
     expect(xiaohongshuPage.close).toHaveBeenCalledOnce();
     expect(contexts.get("douyin")?.close).toHaveBeenCalledOnce();
     expect(contexts.get("xiaohongshu")?.close).toHaveBeenCalledOnce();
+  });
+
+  it("retains a recovery page and releases its queue when initial focus times out", async () => {
+    vi.useFakeTimers();
+    try {
+      const manager = new SessionManager({
+        userDataDirectory: path.join("C:", "radar-data"),
+        credentialStore: metadataStoreStub(),
+        launchPersistentContext: vi.fn(async () => contextStub()),
+      });
+      const page = recoveryPageStub();
+      const focusGate = deferred<void>();
+      page.bringToFront.mockImplementationOnce(() => focusGate.promise);
+      let retainOutcome: "pending" | "resolved" | "rejected" = "pending";
+      let claimed: unknown = "pending";
+      const retaining = manager.retainRecoveryPage("douyin", page).then(
+        () => { retainOutcome = "resolved"; },
+        () => { retainOutcome = "rejected"; },
+      );
+      await flushMicrotasks();
+      const claiming = manager.claimRecoveryPage("douyin").then((value) => { claimed = value; });
+
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(retainOutcome).toBe("pending");
+      expect(claimed).toBe("pending");
+      await vi.advanceTimersByTimeAsync(1);
+      await flushMicrotasks();
+      const retainAtTimeout = retainOutcome;
+      const claimedAtTimeout = claimed;
+
+      focusGate.reject(new Error("late private focus failure"));
+      await Promise.all([retaining, claiming]);
+      await flushMicrotasks();
+
+      expect(retainAtTimeout).toBe("resolved");
+      expect(claimedAtTimeout).toBe(page);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fails retained-page focus with a fixed timeout and lets closeAll continue", async () => {
+    vi.useFakeTimers();
+    try {
+      const manager = new SessionManager({
+        userDataDirectory: path.join("C:", "radar-data"),
+        credentialStore: metadataStoreStub(),
+        launchPersistentContext: vi.fn(async () => contextStub()),
+      });
+      const page = recoveryPageStub();
+      await manager.retainRecoveryPage("douyin", page);
+      const focusGate = deferred<void>();
+      page.bringToFront.mockImplementationOnce(() => focusGate.promise);
+      let focusOutcome: unknown = "pending";
+      let closeAllSettled = false;
+      const focusing = manager.focusRecoveryPage("douyin").then(
+        (value) => { focusOutcome = value; },
+        (error: unknown) => { focusOutcome = error; },
+      );
+      await flushMicrotasks();
+      const closing = manager.closeAll().then(() => { closeAllSettled = true; });
+
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(focusOutcome).toBe("pending");
+      expect(closeAllSettled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await flushMicrotasks();
+      const focusAtTimeout = focusOutcome;
+      const closeAllAtTimeout = closeAllSettled;
+
+      focusGate.reject(new Error("late private focus failure"));
+      await Promise.all([focusing, closing]);
+      await flushMicrotasks();
+
+      expect(focusAtTimeout).toMatchObject({
+        name: "SessionPageOperationError",
+        code: "page-operation-timeout",
+        message: "page-operation-timeout",
+      });
+      expect(closeAllAtTimeout).toBe(true);
+      expect(page.close).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds persistent-profile login navigation and releases clearSession after a late failure", async () => {
+    vi.useFakeTimers();
+    try {
+      const loginGate = deferred<void>();
+      const context = contextStub();
+      vi.mocked(context.openLoginPage).mockImplementationOnce(() => loginGate.promise);
+      const removeProfileDirectory = vi.fn(async () => undefined);
+      const manager = new SessionManager({
+        userDataDirectory: path.join("C:", "radar-data"),
+        credentialStore: metadataStoreStub(),
+        launchPersistentContext: vi.fn(async () => context),
+        removeProfileDirectory,
+        pageOperationTimeoutMs: 25,
+      });
+      let loginOutcome: unknown = "pending";
+      let clearSettled = false;
+      const opening = manager.openLogin("xiaohongshu").then(
+        (value) => { loginOutcome = value; },
+        (error: unknown) => { loginOutcome = error; },
+      );
+      await flushMicrotasks();
+      const clearing = manager.clearSession("xiaohongshu").then(() => { clearSettled = true; });
+
+      await vi.advanceTimersByTimeAsync(24);
+      expect(loginOutcome).toBe("pending");
+      expect(clearSettled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await flushMicrotasks();
+      const loginAtTimeout = loginOutcome;
+      const clearAtTimeout = clearSettled;
+
+      loginGate.reject(new Error("late private navigation failure"));
+      await Promise.all([opening, clearing]);
+      await flushMicrotasks();
+
+      expect(loginAtTimeout).toMatchObject({
+        name: "SessionPageOperationError",
+        code: "page-operation-timeout",
+        message: "page-operation-timeout",
+      });
+      expect(clearAtTimeout).toBe(true);
+      expect(context.close).toHaveBeenCalledOnce();
+      expect(removeProfileDirectory).toHaveBeenCalledWith(
+        path.join("C:", "radar-data", "sessions", "xiaohongshu"),
+      );
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("marks persisted authentication expired when restart verification finds no auth cookie", async () => {

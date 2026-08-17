@@ -157,6 +157,12 @@ interface PageAssessment {
   transientUnsupported: boolean;
 }
 
+interface DouyinCardCollection {
+  records: VideoRecord[];
+  sawValidCard: boolean;
+  replayAdvanced: boolean;
+}
+
 async function readPageAssessment(page: Page, signal: AbortSignal): Promise<PageAssessment> {
   throwIfAborted(signal);
   if (!isOfficialDouyinHttps(page.url())) return { state: "unsupported", transientUnsupported: false };
@@ -254,8 +260,9 @@ export class DouyinConnector implements PlatformConnector {
       }
       const cards = page.locator(DOUYIN_CARD_SELECTOR);
       const seen = new Set<string>(cursor?.seenKeys ?? []);
+      const replayEncountered = new Set<string>();
       let yielded = 0;
-      let pending: VideoRecord[] = [];
+      let pending: DouyinCardCollection = { records: [], sawValidCard: false, replayAdvanced: false };
       let initialPolls = 0;
       for (;;) {
         if (initialAssessment.state === "empty") return;
@@ -263,8 +270,8 @@ export class DouyinConnector implements PlatformConnector {
           throw pauseForPageState(initialAssessment.state, page.url());
         }
         if (initialAssessment.state === "content") {
-          pending = await this.collectNewRecords(cards, seen, remainingLimit, signal);
-          if (pending.length > 0) break;
+          pending = await this.collectNewRecords(cards, seen, replayEncountered, remainingLimit, signal);
+          if (pending.sawValidCard) break;
         }
         if (initialPolls >= this.initialPollAttempts) {
           if (initialAssessment.state === "unsupported") {
@@ -280,14 +287,14 @@ export class DouyinConnector implements PlatformConnector {
         initialAssessment = await readPageAssessment(page, signal);
       }
 
-      for (const record of pending) {
+      for (const record of pending.records) {
         throwIfAborted(signal);
         this.options.browserPolicy.assertWithinLimit(yielded, remainingLimit);
         yielded += 1;
         yield record;
       }
 
-      const scrollLimit = maxScrollAdvances(remainingLimit);
+      const scrollLimit = maxScrollAdvances(cursor === undefined ? remainingLimit : limit);
       const noProgressLimit = maxNoProgressAdvances(remainingLimit);
       let scrollAdvances = 0;
       let noProgressAdvances = 0;
@@ -301,25 +308,33 @@ export class DouyinConnector implements PlatformConnector {
         );
         scrollAdvances += 1;
 
-        pending = [];
+        pending = { records: [], sawValidCard: false, replayAdvanced: false };
+        let replayAdvanced = false;
         for (let attempt = 0; attempt < this.postAdvancePollAttempts; attempt += 1) {
           const nextState = await readPageState(page, signal);
           if (nextState === "empty") return;
           if (nextState !== "content") throw pauseForPageState(nextState, page.url());
-          pending = await this.collectNewRecords(cards, seen, remainingLimit - yielded, signal);
-          if (pending.length > 0) break;
+          pending = await this.collectNewRecords(
+            cards,
+            seen,
+            replayEncountered,
+            remainingLimit - yielded,
+            signal,
+          );
+          replayAdvanced ||= pending.replayAdvanced;
+          if (pending.records.length > 0) break;
           if (attempt + 1 < this.postAdvancePollAttempts) {
             await awaitAbortable(() => this.pollForProgress(signal), signal);
           }
         }
 
-        if (pending.length === 0) {
-          noProgressAdvances += 1;
+        if (pending.records.length === 0) {
+          noProgressAdvances = replayAdvanced ? 0 : noProgressAdvances + 1;
           if (noProgressAdvances >= noProgressLimit) return;
           continue;
         }
         noProgressAdvances = 0;
-        for (const record of pending) {
+        for (const record of pending.records) {
           throwIfAborted(signal);
           this.options.browserPolicy.assertWithinLimit(yielded, remainingLimit);
           yielded += 1;
@@ -353,10 +368,13 @@ export class DouyinConnector implements PlatformConnector {
   private async collectNewRecords(
     cards: Locator,
     seen: Set<string>,
+    replayEncountered: Set<string>,
     remaining: number,
     signal: AbortSignal,
-  ): Promise<VideoRecord[]> {
+  ): Promise<DouyinCardCollection> {
     const records: VideoRecord[] = [];
+    let sawValidCard = false;
+    let replayAdvanced = false;
     const count = await awaitAbortable(() => cards.count(), signal);
     throwIfAborted(signal);
     for (let index = 0; index < count && records.length < remaining; index += 1) {
@@ -375,10 +393,15 @@ export class DouyinConnector implements PlatformConnector {
         throw error;
       }
       const key = douyinVideoStableKey(record);
+      sawValidCard = true;
+      if (!replayEncountered.has(key)) {
+        replayEncountered.add(key);
+        replayAdvanced = true;
+      }
       if (seen.has(key)) continue;
       seen.add(key);
       records.push(record);
     }
-    return records;
+    return { records, sawValidCard, replayAdvanced };
   }
 }

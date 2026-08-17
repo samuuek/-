@@ -10,6 +10,8 @@ import type {
 import { closeConnectorPage } from "../../src/connectors/shared/page-lifecycle";
 export type { AccountStatus } from "../security/credential-store";
 
+const DEFAULT_PAGE_OPERATION_TIMEOUT_MS = 2_000;
+
 const loginUrls: Record<Platform, string> = {
   douyin: "https://www.douyin.com/",
   xiaohongshu: "https://www.xiaohongshu.com/",
@@ -24,6 +26,15 @@ export interface PersistentBrowserContext {
 
 export type RecoveryPage = Pick<Page, "bringToFront" | "close" | "isClosed">;
 export type RecoveryWindowResult = "focused" | "opened-login";
+export type SessionPageOperationCode = "page-operation-failed" | "page-operation-timeout";
+
+export class SessionPageOperationError extends Error {
+  readonly name = "SessionPageOperationError";
+
+  constructor(readonly code: SessionPageOperationCode) {
+    super(code);
+  }
+}
 
 export interface PersistentContextLaunchOptions {
   headless: false;
@@ -61,7 +72,14 @@ interface SessionManagerOptions {
   credentialStore: SessionMetadataStore;
   launchPersistentContext: PersistentContextLauncher;
   removeProfileDirectory?: (profileDirectory: string) => Promise<void>;
+  pageOperationTimeoutMs?: number;
   now?: () => Date;
+}
+
+function pageOperationTimeoutMs(value: number | undefined): number {
+  return Number.isSafeInteger(value) && value !== undefined && value >= 0
+    ? value
+    : DEFAULT_PAGE_OPERATION_TIMEOUT_MS;
 }
 
 export class SessionManager {
@@ -69,12 +87,14 @@ export class SessionManager {
   private readonly recoveryPages = new Map<Platform, RecoveryPage>();
   private readonly operationTails = new Map<Platform, Promise<void>>();
   private readonly removeProfileDirectory: (profileDirectory: string) => Promise<void>;
+  private readonly pageOperationTimeoutMs: number;
   private readonly now: () => Date;
 
   constructor(private readonly options: SessionManagerOptions) {
     this.removeProfileDirectory = options.removeProfileDirectory ?? (async (profileDirectory) => {
       await rm(profileDirectory, { recursive: true, force: true });
     });
+    this.pageOperationTimeoutMs = pageOperationTimeoutMs(options.pageOperationTimeoutMs);
     this.now = options.now ?? (() => new Date());
   }
 
@@ -101,7 +121,7 @@ export class SessionManager {
         await closeConnectorPage(previous).catch(() => undefined);
       }
       this.recoveryPages.set(platform, page);
-      await page.bringToFront();
+      await this.runPageOperation(() => page.bringToFront()).catch(() => undefined);
     });
   }
 
@@ -109,7 +129,7 @@ export class SessionManager {
     return this.enqueuePlatformOperation(platform, async () => {
       const page = this.recoveryPages.get(platform);
       if (page !== undefined && !page.isClosed()) {
-        await page.bringToFront();
+        await this.runPageOperation(() => page.bringToFront());
         return "focused";
       }
       if (page !== undefined) this.recoveryPages.delete(platform);
@@ -148,7 +168,7 @@ export class SessionManager {
       context = await this.options.launchPersistentContext(profileDirectory, { headless: false });
       this.contexts.set(platform, context);
     }
-    await context.openLoginPage(loginUrls[platform]);
+    await this.runPageOperation(() => context.openLoginPage(loginUrls[platform]));
     const status: AccountStatus = "verification-required";
     await this.options.credentialStore.save({
       platform,
@@ -244,7 +264,28 @@ export class SessionManager {
 
   private async discardContext(platform: Platform, context: PersistentBrowserContext): Promise<void> {
     if (this.contexts.get(platform) === context) this.contexts.delete(platform);
-    await context.close();
+    await closeConnectorPage(context);
+  }
+
+  private runPageOperation<T>(operation: () => PromiseLike<T>): Promise<T> {
+    const pending = Promise.resolve().then(operation);
+    return new Promise<T>((resolve, reject) => {
+      let completed = false;
+      const complete = (settle: () => void) => {
+        if (completed) return;
+        completed = true;
+        clearTimeout(timeout);
+        settle();
+      };
+      const timeout = setTimeout(
+        () => complete(() => reject(new SessionPageOperationError("page-operation-timeout"))),
+        this.pageOperationTimeoutMs,
+      );
+      void pending.then(
+        (value) => complete(() => resolve(value)),
+        () => complete(() => reject(new SessionPageOperationError("page-operation-failed"))),
+      );
+    });
   }
 
   private enqueuePlatformOperation<T>(platform: Platform, operation: () => Promise<T>): Promise<T> {
