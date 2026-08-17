@@ -32,6 +32,7 @@ const EMPTY_SIGNAL = new RegExp(
   `${TOKEN_START}(?:暂\\s*无\\s*(?:搜\\s*索\\s*)?结\\s*果|未\\s*找\\s*到\\s*(?:相\\s*关\\s*)?(?:内\\s*容|结\\s*果)|没\\s*有\\s*找\\s*到\\s*(?:相\\s*关\\s*)?(?:内\\s*容|结\\s*果)|no\\s+results\\s+found|nothing\\s+found)${TOKEN_END}`,
   "u",
 );
+const VERIFICATION_PATH_SIGNAL = /^\/(?:captcha|verify|verification|challenge|security)(?:\/|$)/;
 
 function normalizeSignalText(value: unknown): string {
   return typeof value === "string"
@@ -84,7 +85,7 @@ export function detectPageState(input: PageStateInput): PageState {
   // Safety states take precedence so a mixed page never causes more automation.
   if (
     hasSignal(VERIFICATION_SIGNAL, input)
-    || /(?:^|\/)(?:captcha|verify|verification|security)(?:\/|$)/.test(path)
+    || VERIFICATION_PATH_SIGNAL.test(path)
   ) {
     return "verification";
   }

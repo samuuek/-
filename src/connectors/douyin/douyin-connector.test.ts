@@ -566,6 +566,26 @@ describe("DouyinConnector", () => {
     expect(polls).toBe(0);
   });
 
+  it("collects the captcha search term without treating its path segment as a challenge", async () => {
+    const page = fakePage({
+      url: "https://www.douyin.com/search/captcha",
+      title: "CAPTCHA 搜索结果",
+      text: "CAPTCHA 视频 作者 点赞 评论",
+    });
+    const { connector, sessionManager } = harness(page);
+
+    await expect(collect(connector, {
+      ...request,
+      query: "captcha",
+      hashtags: [],
+    })).resolves.toHaveLength(2);
+    expect(page.goto).toHaveBeenCalledWith("https://www.douyin.com/search/captcha", {
+      waitUntil: "domcontentloaded",
+    });
+    expect(sessionManager.retainRecoveryPage).not.toHaveBeenCalled();
+    expect(page.close).toHaveBeenCalledOnce();
+  });
+
   it("does not poll an explicitly unsupported initial page split by DOM whitespace", async () => {
     let polls = 0;
     const page = fakePage({ title: "UNSUPPORTED\n   PAGE", text: "" });

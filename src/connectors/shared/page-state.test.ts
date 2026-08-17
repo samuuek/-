@@ -139,6 +139,33 @@ describe("detectPageState", () => {
       "verification",
     ],
     [
+      "a root captcha system route",
+      {
+        url: "https://www.douyin.com/captcha",
+        title: "搜索结果",
+        text: "咖啡 视频 作者 点赞",
+      },
+      "verification",
+    ],
+    [
+      "a root verify system route",
+      {
+        url: "https://www.douyin.com/verify",
+        title: "搜索结果",
+        text: "咖啡 视频 作者 点赞",
+      },
+      "verification",
+    ],
+    [
+      "a root challenge system route",
+      {
+        url: "https://www.xiaohongshu.com/challenge",
+        title: "搜索结果",
+        text: "咖啡 笔记 作者 点赞",
+      },
+      "verification",
+    ],
+    [
       "an empty result page",
       {
         url: "https://www.douyin.com/search/coffee",
@@ -252,6 +279,15 @@ describe("detectPageState", () => {
         url: "https://www.douyin.com/search/coffee",
         title: "How to solve CAPTCHA tutorial/guide",
         text: "CAPTCHA tips 搜索 视频 作者 点赞",
+      },
+      "content",
+    ],
+    [
+      "does not classify a captcha search term path as a challenge route",
+      {
+        url: "https://www.douyin.com/search/captcha",
+        title: "CAPTCHA 搜索结果",
+        text: "CAPTCHA 视频 作者 点赞",
       },
       "content",
     ],
