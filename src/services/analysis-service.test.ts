@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { TranscriptService, type TranscriptResult, type TranscriptSource } from "../../electron/ai/transcript-service";
 
 import { videoAnalysisSchema } from "../domain/analysis";
 import type { VideoRecord } from "../domain/video";
@@ -48,7 +49,17 @@ function harness(options?: {
   responses?: string[];
   found?: VideoRecord | null;
   afterTranscript?: () => void;
+  afterResolver?: () => void;
   afterGenerate?: () => void;
+  noResolver?: boolean;
+  resolution?: {
+    visibleCaption: string | null;
+    body: string | null;
+    playback: "normal" | "unavailable";
+    localAudioOptIn: boolean;
+  };
+  transcriptService?: { acquire(source: TranscriptSource, signal: AbortSignal): Promise<TranscriptResult> };
+  contextTranscriptService?: { acquire(source: TranscriptSource, signal: AbortSignal): Promise<TranscriptResult> };
 }) {
   const transcript = options?.transcript ?? { mode: "caption" as const, text: "汇报总被打回？先说结论。", language: "zh", warnings: [] };
   const responses = [...(options?.responses ?? [JSON.stringify(aiPayload)])];
@@ -56,10 +67,25 @@ function harness(options?: {
     findVideoByStableKey: vi.fn(() => options?.found === undefined ? video : options.found),
     saveAnalysis: vi.fn((input) => ({ ...input })),
   };
-  const transcriptService = {
+  const fakeTranscriptService = {
     acquire: vi.fn(async () => {
       options?.afterTranscript?.();
       return transcript;
+    }),
+  };
+  const transcriptService = options?.transcriptService ?? fakeTranscriptService;
+  const transcriptSourceResolver = options?.noResolver ? undefined : {
+    resolve: vi.fn(async () => {
+      options?.afterResolver?.();
+      return {
+        ...(options?.resolution ?? {
+        visibleCaption: "汇报总被打回？先说结论。",
+        body: video.body,
+        playback: "normal" as const,
+        localAudioOptIn: false,
+        }),
+        transcriptService: options?.contextTranscriptService ?? transcriptService,
+      };
     }),
   };
   const modelRuntime = {
@@ -71,13 +97,13 @@ function harness(options?: {
   let sequence = 0;
   const service = new AnalysisService({
     repository,
-    transcriptService,
+    transcriptSourceResolver,
     modelRuntime,
     modelIdentifier: "qwen2.5:3b",
     createId: () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, "0")}`,
     now: () => new Date("2026-08-17T08:00:00.000Z"),
   });
-  return { service, repository, transcriptService, modelRuntime };
+  return { service, repository, transcriptService, fakeTranscriptService, transcriptSourceResolver, modelRuntime };
 }
 
 describe("videoAnalysisSchema", () => {
@@ -113,7 +139,7 @@ describe("videoAnalysisSchema", () => {
 
 describe("AnalysisService", () => {
   it("keeps recognized source text separate and persists only a validated full analysis", async () => {
-    const { service, repository, modelRuntime } = harness();
+    const { service, repository, fakeTranscriptService, modelRuntime } = harness();
 
     await expect(service.analyze("douyin:video-001", new AbortController().signal)).resolves.toEqual({
       completeness: "full",
@@ -135,6 +161,91 @@ describe("AnalysisService", () => {
     const prompt = modelRuntime.generate.mock.calls[0]?.[0].prompt as string;
     expect(prompt).toContain("不得重构、补写或声称任何没有字幕或 ASR 证据的原始脚本");
     expect(prompt).toContain("汇报总被打回？先说结论。");
+    expect(fakeTranscriptService.acquire).toHaveBeenCalledWith(expect.objectContaining({
+      visibleCaption: "汇报总被打回？先说结论。",
+      playback: "unavailable",
+    }), expect.any(AbortSignal));
+  });
+
+  it("accepts trusted visible caption evidence without touching local media", async () => {
+    const mediaProvider = { acquire: vi.fn(async () => undefined) };
+    const transcriptService = new TranscriptService({
+      allowLocalAudio: true,
+      mediaProvider,
+      asr: { transcribe: vi.fn(async () => ({ text: "不应使用", language: "zh" })) },
+    });
+    const { service } = harness({
+      transcriptService,
+      resolution: { visibleCaption: "页面中真实可见的字幕", body: null, playback: "normal", localAudioOptIn: true },
+    });
+
+    await expect(service.analyze("douyin:video-001", new AbortController().signal)).resolves.toMatchObject({
+      completeness: "full",
+      sourceText: { mode: "caption", text: "页面中真实可见的字幕" },
+    });
+    expect(mediaProvider.acquire).not.toHaveBeenCalled();
+  });
+
+  it("uses the resolver-bound transcript context instead of an unrelated media provider", async () => {
+    const unrelated = { acquire: vi.fn(async () => ({ mode: "caption" as const, text: "错误页面字幕", language: null, warnings: [] })) };
+    const selected = { acquire: vi.fn(async () => ({ mode: "asr" as const, text: "所选视频 ASR", language: "zh", warnings: [] })) };
+    const { service } = harness({
+      transcriptService: unrelated,
+      contextTranscriptService: selected,
+      resolution: { visibleCaption: null, body: null, playback: "normal", localAudioOptIn: true },
+    });
+
+    await expect(service.analyze("douyin:video-001", new AbortController().signal)).resolves.toMatchObject({
+      sourceText: { mode: "asr", text: "所选视频 ASR" },
+    });
+    expect(selected.acquire).toHaveBeenCalledOnce();
+    expect(unrelated.acquire).not.toHaveBeenCalled();
+  });
+
+  it("uses opted-in normal-playback media through the configured TranscriptService ASR path", async () => {
+    const dispose = vi.fn(async () => undefined);
+    const mediaProvider = { acquire: vi.fn(async () => undefined) };
+    const asr = { transcribe: vi.fn(async () => ({ text: "本地 ASR 识别原文", language: "zh" })) };
+    const transcriptService = new TranscriptService({
+      allowLocalAudio: true,
+      mediaProvider,
+      asr,
+      createLease: async () => ({ path: "C:\\Temp\\radar-owned\\audio.wav", dispose }),
+    });
+    const { service } = harness({
+      transcriptService,
+      resolution: { visibleCaption: null, body: null, playback: "normal", localAudioOptIn: true },
+    });
+
+    await expect(service.analyze("douyin:video-001", new AbortController().signal)).resolves.toMatchObject({
+      completeness: "full",
+      sourceText: { mode: "asr", text: "本地 ASR 识别原文" },
+    });
+    expect(mediaProvider.acquire).toHaveBeenCalledOnce();
+    expect(asr.transcribe).toHaveBeenCalledOnce();
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it("defaults to safe metadata-only when no trusted resolver exists", async () => {
+    const mediaProvider = { acquire: vi.fn(async () => undefined) };
+    const transcriptService = new TranscriptService({
+      allowLocalAudio: true,
+      mediaProvider,
+      asr: { transcribe: vi.fn(async () => ({ text: "不应使用", language: "zh" })) },
+    });
+    const { service } = harness({
+      noResolver: true,
+      found: { ...video, body: "这是一段足以被正文规则误判为完整脚本的数据库历史正文内容。" },
+      transcriptService,
+    });
+
+    await expect(service.analyze("douyin:video-001", new AbortController().signal)).resolves.toMatchObject({
+      completeness: "basic",
+      sourceText: { mode: "metadata-only", text: null },
+      script: null,
+      warnings: expect.arrayContaining(["trusted-source-unavailable", "full-transcript-unavailable"]),
+    });
+    expect(mediaProvider.acquire).not.toHaveBeenCalled();
   });
 
   it("forces metadata-only output to basic with null source and script plus explicit warnings", async () => {
@@ -181,7 +292,7 @@ describe("AnalysisService", () => {
     const missing = harness({ found: null });
 
     await expect(missing.service.analyze("xiaohongshu:video-001", new AbortController().signal)).rejects.toBeInstanceOf(VideoNotFoundError);
-    expect(missing.transcriptService.acquire).not.toHaveBeenCalled();
+    expect(missing.fakeTranscriptService.acquire).not.toHaveBeenCalled();
     expect(missing.modelRuntime.generate).not.toHaveBeenCalled();
   });
 
@@ -196,6 +307,11 @@ describe("AnalysisService", () => {
     const afterTranscript = harness({ afterTranscript: () => afterTranscriptController.abort() });
     await expect(afterTranscript.service.analyze("douyin:video-001", afterTranscriptController.signal)).rejects.toMatchObject({ name: "AbortError" });
     expect(afterTranscript.modelRuntime.generate).not.toHaveBeenCalled();
+
+    const afterResolverController = new AbortController();
+    const afterResolver = harness({ afterResolver: () => afterResolverController.abort() });
+    await expect(afterResolver.service.analyze("douyin:video-001", afterResolverController.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(afterResolver.fakeTranscriptService.acquire).not.toHaveBeenCalled();
 
     const afterModelController = new AbortController();
     const afterModel = harness({ afterGenerate: () => afterModelController.abort() });

@@ -234,17 +234,8 @@ export class VideoRepository {
   }
 
   findVideoByStableKey(videoKey: string): VideoRecord | null {
-    const separator = videoKey.indexOf(":");
-    if (separator < 1) return null;
-    const platform = platformSchema.safeParse(videoKey.slice(0, separator));
-    const identity = videoKey.slice(separator + 1);
-    if (!platform.success || identity === "") return null;
-
-    const byCanonicalUrl = identity.startsWith("https://");
-    if (!byCanonicalUrl && identity.includes("://")) return null;
-    const predicate = byCanonicalUrl
-      ? "v.canonical_url = ? AND v.platform_video_id IS NULL"
-      : "v.platform_video_id = ?";
+    const videoId = this.findVideoIdByStableKey(videoKey);
+    if (videoId === null) return null;
     const row = this.database.prepare(`
       SELECT
         v.platform,
@@ -271,9 +262,9 @@ export class VideoRepository {
         WHERE latest.video_id = v.id
         ORDER BY latest.captured_at DESC, latest.id DESC LIMIT 1
       )
-      WHERE v.platform = ? AND ${predicate}
+      WHERE v.id = ?
       LIMIT 1
-    `).get(platform.data, identity) as VideoRow | undefined;
+    `).get(videoId) as VideoRow | undefined;
     return row === undefined ? null : this.mapVideoRow(row);
   }
 
@@ -313,9 +304,9 @@ export class VideoRepository {
       SELECT id, video_key, schema_version, completeness, source_mode, validated_json,
              model_identifier, created_at, updated_at
       FROM analyses
-      WHERE video_id = ? AND video_key = ? AND validated_json IS NOT NULL
-      ORDER BY created_at DESC, id DESC
-    `).all(videoId, videoKey) as Array<{
+      WHERE video_id = ? AND validated_json IS NOT NULL
+      ORDER BY created_at DESC, analyses.rowid DESC
+    `).all(videoId) as Array<{
       id: string;
       video_key: string;
       schema_version: number;
@@ -536,13 +527,16 @@ export class VideoRepository {
     if (!platform.success || identity === "") return null;
     const byCanonicalUrl = identity.startsWith("https://");
     if (!byCanonicalUrl && identity.includes("://")) return null;
-    const predicate = byCanonicalUrl
-      ? "canonical_url = ? AND platform_video_id IS NULL"
-      : "platform_video_id = ?";
-    const row = this.database.prepare(`
-      SELECT id FROM videos WHERE platform = ? AND ${predicate} LIMIT 1
-    `).get(platform.data, identity) as { id: number } | undefined;
-    return row?.id ?? null;
+    if (!byCanonicalUrl) {
+      const row = this.database.prepare(`
+        SELECT id FROM videos WHERE platform = ? AND platform_video_id = ? LIMIT 1
+      `).get(platform.data, identity) as { id: number } | undefined;
+      return row?.id ?? null;
+    }
+    const rows = this.database.prepare(`
+      SELECT id FROM videos WHERE platform = ? AND canonical_url = ? LIMIT 2
+    `).all(platform.data, identity) as Array<{ id: number }>;
+    return rows.length === 1 ? rows[0]!.id : null;
   }
 
   createSearchJob(input: CreateSearchJobInput): SearchJob {

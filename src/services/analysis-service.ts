@@ -33,7 +33,7 @@ interface AnalysisRepository {
   }): unknown;
 }
 
-interface AnalysisTranscriptService {
+export interface AnalysisTranscriptService {
   acquire(video: TranscriptSource, signal: AbortSignal): Promise<TranscriptResult>;
 }
 
@@ -41,11 +41,23 @@ interface AnalysisModelRuntime {
   generate(request: ModelGenerationRequest, signal?: AbortSignal): Promise<ModelGenerationResult>;
 }
 
+export interface TrustedTranscriptSource {
+  visibleCaption: string | null;
+  body: string | null;
+  playback: "normal" | "unavailable";
+  localAudioOptIn: boolean;
+  transcriptService: AnalysisTranscriptService;
+}
+
+export interface TranscriptSourceResolver {
+  resolve(video: VideoRecord, signal: AbortSignal): Promise<TrustedTranscriptSource>;
+}
+
 interface AnalysisServiceOptions {
   repository: AnalysisRepository;
-  transcriptService: AnalysisTranscriptService;
   modelRuntime: AnalysisModelRuntime;
   modelIdentifier: string;
+  transcriptSourceResolver?: TranscriptSourceResolver;
   createId?: () => string;
   now?: () => Date;
 }
@@ -143,15 +155,26 @@ export class AnalysisService {
 
     throwIfAborted(signal);
     const taskId = (this.#options.createId ?? randomUUID)();
-    const transcript = await this.#options.transcriptService.acquire({
-      taskId,
-      platform: video.platform,
-      canonicalUrl: video.canonicalUrl,
-      title: video.title,
-      body: video.body,
-      visibleCaption: null,
-      playback: "unavailable",
-    }, signal);
+    const resolvedSource = this.#options.transcriptSourceResolver === undefined
+      ? null
+      : await this.#options.transcriptSourceResolver.resolve(video, signal);
+    throwIfAborted(signal);
+    const transcript = resolvedSource === null
+      ? {
+          mode: "metadata-only" as const,
+          text: null,
+          language: null,
+          warnings: ["trusted-source-unavailable", "full-transcript-unavailable"],
+        }
+      : await resolvedSource.transcriptService.acquire({
+          taskId,
+          platform: video.platform,
+          canonicalUrl: video.canonicalUrl,
+          title: video.title,
+          body: resolvedSource.body,
+          visibleCaption: resolvedSource.visibleCaption,
+          playback: resolvedSource.localAudioOptIn ? resolvedSource.playback : "unavailable",
+        }, signal);
     throwIfAborted(signal);
 
     let generated = await this.#options.modelRuntime.generate({
