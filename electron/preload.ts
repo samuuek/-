@@ -67,7 +67,7 @@ const radarApi: RadarApi = {
   analysis: {
     health: () => ipcRenderer.invoke(ANALYSIS_CHANNELS.health),
     models: () => ipcRenderer.invoke(ANALYSIS_CHANNELS.models),
-    start: (videoKey) => ipcRenderer.invoke(ANALYSIS_CHANNELS.start, videoKey),
+    start: (request) => ipcRenderer.invoke(ANALYSIS_CHANNELS.start, request),
     cancel: (taskId) => ipcRenderer.invoke(ANALYSIS_CHANNELS.cancel, taskId),
     retry: (analysisId) => ipcRenderer.invoke(ANALYSIS_CHANNELS.retry, analysisId),
     status: () => ipcRenderer.invoke(ANALYSIS_CHANNELS.status),

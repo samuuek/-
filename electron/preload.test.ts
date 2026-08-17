@@ -50,7 +50,8 @@ describe("preload trending bridge", () => {
     const videoKey = "douyin:work-001";
     await api.analysis.health();
     await api.analysis.models();
-    await api.analysis.start(videoKey);
+    const startRequest = { videoKey, allowLocalAudio: true };
+    await api.analysis.start(startRequest);
     await api.analysis.cancel(taskId);
     await api.analysis.retry(analysisId);
     await api.analysis.status();
@@ -64,7 +65,7 @@ describe("preload trending bridge", () => {
     expect(invoke.mock.calls).toEqual([
       ["radar:analysis:health"],
       ["radar:analysis:models"],
-      ["radar:analysis:start", videoKey],
+      ["radar:analysis:start", startRequest],
       ["radar:analysis:cancel", taskId],
       ["radar:analysis:retry", analysisId],
       ["radar:analysis:status"],

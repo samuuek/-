@@ -5,6 +5,7 @@ import { ANALYSIS_CHANNELS, registerAnalysisIpc } from "./analysis-ipc";
 const taskId = "00000000-0000-4000-8000-000000000001";
 const analysisId = "00000000-0000-4000-8000-000000000002";
 const videoKey = "douyin:work-001";
+const startRequest = { videoKey, allowLocalAudio: false };
 
 function harness(trusted = true) {
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
@@ -39,13 +40,15 @@ function harness(trusted = true) {
 describe("analysis workflow IPC", () => {
   it("rejects untrusted senders and strictly validates every renderer payload", async () => {
     const untrusted = harness(false);
-    expect(() => untrusted.invoke(ANALYSIS_CHANNELS.start, videoKey)).toThrow("Unauthorized IPC sender");
+    expect(() => untrusted.invoke(ANALYSIS_CHANNELS.start, startRequest)).toThrow("Unauthorized IPC sender");
     expect(untrusted.service.analyze).not.toHaveBeenCalled();
 
     const { invoke } = harness();
     await expect(invoke(ANALYSIS_CHANNELS.health, "extra")).rejects.toThrow("Unexpected IPC payload");
-    expect(() => invoke(ANALYSIS_CHANNELS.start, "bad-key", "extra")).toThrow("Unexpected IPC payload");
-    expect(() => invoke(ANALYSIS_CHANNELS.start, "javascript:alert(1)")).toThrow();
+    expect(() => invoke(ANALYSIS_CHANNELS.start, startRequest, "extra")).toThrow("Unexpected IPC payload");
+    expect(() => invoke(ANALYSIS_CHANNELS.start, { videoKey: "javascript:alert(1)", allowLocalAudio: false })).toThrow();
+    expect(() => invoke(ANALYSIS_CHANNELS.start, { videoKey, allowLocalAudio: false, extra: true })).toThrow();
+    expect(() => invoke(ANALYSIS_CHANNELS.start, { videoKey, allowLocalAudio: "yes" })).toThrow();
     expect(() => invoke(ANALYSIS_CHANNELS.cancel, "bad")).toThrow();
     expect(() => invoke(ANALYSIS_CHANNELS.retry, "bad")).toThrow();
     expect(() => invoke(ANALYSIS_CHANNELS.history, { videoKey })).toThrow();
@@ -53,16 +56,16 @@ describe("analysis workflow IPC", () => {
 
   it("starts one task, reports phases with the same identity, and exposes status/history", async () => {
     const { invoke, service, send } = harness();
-    expect(invoke(ANALYSIS_CHANNELS.start, videoKey)).toEqual({ status: "started", taskId, videoKey });
+    expect(invoke(ANALYSIS_CHANNELS.start, startRequest)).toEqual({ status: "started", taskId, videoKey });
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(service.analyze).toHaveBeenCalledWith(videoKey, expect.any(AbortSignal), expect.any(Function), taskId);
+    expect(service.analyze).toHaveBeenCalledWith(videoKey, expect.any(AbortSignal), expect.any(Function), taskId, false);
     expect(send.mock.calls.map((call) => call[1])).toEqual(expect.arrayContaining([
       expect.objectContaining({ taskId, videoKey, phase: "preparing" }),
       expect.objectContaining({ taskId, videoKey, phase: "transcribing" }),
       expect.objectContaining({ taskId, videoKey, phase: "analyzing" }),
       expect.objectContaining({ taskId, videoKey, phase: "complete", analysisId }),
     ]));
-    expect(invoke(ANALYSIS_CHANNELS.status)).toEqual({ status: "idle" });
+    expect(invoke(ANALYSIS_CHANNELS.status)).toEqual({ status: "idle", lastEvent: expect.objectContaining({ taskId, videoKey, phase: "complete" }) });
     expect(invoke(ANALYSIS_CHANNELS.history, videoKey)).toHaveLength(1);
   });
 
@@ -73,8 +76,8 @@ describe("analysis workflow IPC", () => {
     first.service.analyze.mockImplementationOnce((_key, signal) => new Promise((_resolve, rejectPromise) => {
       signal.addEventListener("abort", () => rejectPromise(new DOMException("cancelled", "AbortError")), { once: true });
     }));
-    await first.invoke(ANALYSIS_CHANNELS.start, videoKey);
-    expect(first.invoke(ANALYSIS_CHANNELS.start, "xiaohongshu:work-002")).toEqual({ status: "busy", activeTaskId: taskId, videoKey });
+    await first.invoke(ANALYSIS_CHANNELS.start, { videoKey, allowLocalAudio: true });
+    expect(first.invoke(ANALYSIS_CHANNELS.start, { videoKey: "xiaohongshu:work-002", allowLocalAudio: false })).toEqual({ status: "busy", activeTaskId: taskId, videoKey });
     expect(first.invoke(ANALYSIS_CHANNELS.cancel, analysisId)).toEqual({ cancelled: false });
     expect(first.invoke(ANALYSIS_CHANNELS.cancel, taskId)).toEqual({ cancelled: true });
     await first.lifecycle.waitForIdle();
@@ -84,20 +87,28 @@ describe("analysis workflow IPC", () => {
     expect(second.invoke(ANALYSIS_CHANNELS.retry, analysisId)).toEqual({ status: "started", taskId, videoKey });
     await second.lifecycle.waitForIdle();
     expect(second.repository.findAnalysisById).toHaveBeenCalledWith(analysisId);
-    expect(second.service.analyze).toHaveBeenCalledWith(videoKey, expect.any(AbortSignal), expect.any(Function), taskId);
+    expect(second.service.analyze).toHaveBeenCalledWith(videoKey, expect.any(AbortSignal), expect.any(Function), taskId, false);
     void pending.catch(() => undefined); reject(new Error("unused"));
   });
 
   it("reports typed failures without exposing raw model output and shuts down idempotently", async () => {
     const { invoke, service, lifecycle, send } = harness();
     service.analyze.mockRejectedValueOnce(new Error("SECRET raw model response"));
-    await invoke(ANALYSIS_CHANNELS.start, videoKey);
+    await invoke(ANALYSIS_CHANNELS.start, startRequest);
     await lifecycle.waitForIdle();
     expect(JSON.stringify(send.mock.calls)).not.toContain("SECRET");
     expect(send).toHaveBeenCalledWith(ANALYSIS_CHANNELS.progress, expect.objectContaining({ phase: "failed", error: "analysis-failed" }));
     const first = lifecycle.shutdown();
     expect(lifecycle.shutdown()).toBe(first);
     await first;
-    expect(invoke(ANALYSIS_CHANNELS.start, videoKey)).toEqual({ status: "shutting-down" });
+    expect(invoke(ANALYSIS_CHANNELS.start, startRequest)).toEqual({ status: "shutting-down" });
+  });
+
+  it("retains the latest terminal event for renderer reconciliation without leaking failure details", async () => {
+    const { invoke, service, lifecycle } = harness();
+    service.analyze.mockRejectedValueOnce(new Error("SECRET"));
+    invoke(ANALYSIS_CHANNELS.start, { videoKey, allowLocalAudio: true });
+    await lifecycle.waitForIdle();
+    expect(invoke(ANALYSIS_CHANNELS.status)).toEqual({ status: "idle", lastEvent: { taskId, videoKey, phase: "failed", error: "analysis-failed" } });
   });
 });

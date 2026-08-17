@@ -37,6 +37,7 @@ export type ProcessTreeTerminator = (child: ManagedAsrChildProcess, reason: Proc
 
 interface AsrSidecarOptions {
   executable: string;
+  modelPath?: string;
   spawn?: Spawn;
   processTreeTerminator: ProcessTreeTerminator;
   timeoutMs?: number;
@@ -85,6 +86,7 @@ function positiveInteger(value: number | undefined, fallback: number): number {
 export class AsrSidecar {
   readonly #executable: string;
   readonly #spawn: Spawn;
+  readonly #modelPath: string | null;
   readonly #processTreeTerminator: ProcessTreeTerminator;
   readonly #timeoutMs: number;
   readonly #terminationTimeoutMs: number;
@@ -93,7 +95,9 @@ export class AsrSidecar {
 
   constructor(options: AsrSidecarOptions) {
     if (!path.isAbsolute(options.executable)) throw new AsrSidecarError("unsafe-path");
+    if (options.modelPath !== undefined && !path.isAbsolute(options.modelPath)) throw new AsrSidecarError("unsafe-path");
     this.#executable = path.resolve(options.executable);
+    this.#modelPath = options.modelPath === undefined ? null : path.resolve(options.modelPath);
     this.#spawn = options.spawn ?? ((command, args, spawnOptions) => nodeSpawn(command, args, spawnOptions));
     this.#processTreeTerminator = options.processTreeTerminator;
     this.#timeoutMs = positiveInteger(options.timeoutMs, DEFAULT_TIMEOUT_MS);
@@ -107,7 +111,8 @@ export class AsrSidecar {
     if (signal.aborted) return Promise.reject(abortError());
     let child: ManagedAsrChildProcess;
     try {
-      child = this.#spawn(this.#executable, ["--input", path.resolve(mediaPath), "--format", "json"], {
+      const args = ["--input", path.resolve(mediaPath), ...(this.#modelPath === null ? [] : ["--model", this.#modelPath]), "--format", "json"];
+      child = this.#spawn(this.#executable, args, {
         shell: false,
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],

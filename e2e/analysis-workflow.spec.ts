@@ -31,6 +31,7 @@ test("cancels, retries, accepts caption/asr/metadata fixtures, and restores anal
     await search(page);
 
     await openByTitle(page, "拒绝无效加班的三句话");
+    await page.getByRole("button", { name: "开始拆解" }).click();
     await expect(page.getByRole("button", { name: "取消拆解" })).toBeVisible();
     await page.getByRole("button", { name: "取消拆解" }).click();
     await expect(page.getByText("拆解已取消")).toBeVisible();
@@ -40,11 +41,14 @@ test("cancels, retries, accepts caption/asr/metadata fixtures, and restores anal
 
     await page.getByRole("button", { name: "返回搜索结果" }).click();
     await openByTitle(page, "工作汇报的高赞表达 2");
+    await page.getByRole("checkbox", { name: "仅本次临时处理声音" }).check();
+    await page.getByRole("button", { name: "开始拆解" }).click();
     await expect(page.getByText("拆解已完成")).toBeVisible();
     await expect(page.getByText("本地语音识别", { exact: true })).toBeVisible();
 
     await page.getByRole("button", { name: "返回搜索结果" }).click();
     await openByTitle(page, "工作汇报的高赞表达 3");
+    await page.getByRole("button", { name: "开始拆解" }).click();
     await expect(page.getByText("拆解已完成")).toBeVisible();
     await expect(page.getByText("未获得完整脚本，以下为基础分析，请勿视为原视频逐字稿。")).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("analysis-complete.png") });

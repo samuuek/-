@@ -24,12 +24,12 @@ const record = {
   },
 };
 
-function install(history = [] as typeof record[]) {
+function install(options: { history?: typeof record[]; status?: unknown } = {}) {
   let listener: ((event: AnalysisProgressEvent) => void) | undefined;
   const analysis = {
     health: vi.fn(), models: vi.fn(), start: vi.fn(async () => ({ status: "started" as const, taskId: "00000000-0000-4000-8000-000000000001", videoKey: "douyin:work-001" })),
     cancel: vi.fn(async () => ({ cancelled: true })), retry: vi.fn(async () => ({ status: "started" as const, taskId: "00000000-0000-4000-8000-000000000001", videoKey: "douyin:work-001" })),
-    status: vi.fn(async () => ({ status: "idle" as const })), history: vi.fn(async () => history),
+    status: vi.fn(async () => options.status ?? ({ status: "idle" as const })), history: vi.fn(async () => options.history ?? []),
     onProgress: vi.fn((next: (event: AnalysisProgressEvent) => void) => { listener = next; return () => undefined; }),
   };
   Object.defineProperty(window, "radar", { configurable: true, value: { search: {}, analysis } });
@@ -41,15 +41,20 @@ describe("AnalysisPage", () => {
 
   it("shows the selected source and safe original link before starting, then starts only this video", async () => {
     const { analysis } = install();
+    const user = userEvent.setup();
     render(<AnalysisPage video={video} onBack={() => undefined} />);
     expect(screen.getByRole("heading", { name: video.title })).toBeVisible();
     expect(screen.getByText("小周职场说")).toBeVisible();
     expect(screen.getByRole("link", { name: "打开原视频" })).toHaveAttribute("href", video.canonicalUrl);
-    await waitFor(() => expect(analysis.start).toHaveBeenCalledWith("douyin:work-001"));
+    expect(await screen.findByText("准备开始本地拆解")).toBeVisible();
+    expect(analysis.start).not.toHaveBeenCalled();
+    expect(screen.getByRole("checkbox", { name: "仅本次临时处理声音" })).not.toBeChecked();
+    await user.click(screen.getByRole("button", { name: "开始拆解" }));
+    expect(analysis.start).toHaveBeenCalledWith({ videoKey: "douyin:work-001", allowLocalAudio: false });
   });
 
   it("renders recognized source separately from independent AI cards and copies only one section", async () => {
-    const { analysis } = install([record]);
+    const { analysis } = install({ history: [record] });
     const user = userEvent.setup();
     const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
     render(<AnalysisPage video={video} onBack={() => undefined} />);
@@ -69,7 +74,7 @@ describe("AnalysisPage", () => {
     const { analysis, emit } = install();
     const user = userEvent.setup();
     render(<AnalysisPage video={video} onBack={() => undefined} />);
-    await waitFor(() => expect(analysis.start).toHaveBeenCalled());
+    await user.click(await screen.findByRole("button", { name: "开始拆解" }));
     act(() => emit({ taskId: "00000000-0000-4000-8000-000000000001", videoKey: "douyin:work-001", phase: "transcribing" }));
     expect(screen.getByText("正在识别视频内容…")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "取消拆解" }));
@@ -77,5 +82,42 @@ describe("AnalysisPage", () => {
     act(() => emit({ taskId: "00000000-0000-4000-8000-000000000001", videoKey: "douyin:work-001", phase: "cancelled" }));
     await user.click(screen.getByRole("button", { name: "重新拆解" }));
     expect(analysis.start).toHaveBeenCalledTimes(2);
+  });
+
+  it("passes an explicit one-time audio opt-in only after the user checks it", async () => {
+    const { analysis } = install(); const user = userEvent.setup();
+    render(<AnalysisPage video={video} onBack={() => undefined} />);
+    await user.click(screen.getByRole("checkbox", { name: "仅本次临时处理声音" }));
+    await user.click(screen.getByRole("button", { name: "开始拆解" }));
+    expect(analysis.start).toHaveBeenCalledWith({ videoKey: "douyin:work-001", allowLocalAudio: true });
+  });
+
+  it("reattaches a matching running task before loading history and does not let old history mark it complete", async () => {
+    const { analysis } = install({ history: [record], status: { status: "running", taskId: "00000000-0000-4000-8000-000000000001", videoKey: "douyin:work-001", phase: "analyzing" } });
+    render(<AnalysisPage video={video} onBack={() => undefined} />);
+    expect(await screen.findByText("本地模型正在分析…")).toBeVisible();
+    expect(screen.getByRole("button", { name: "取消拆解" })).toBeVisible();
+    expect(analysis.start).not.toHaveBeenCalled();
+  });
+
+  it("does not take over a running task for another video", async () => {
+    const { analysis } = install({ status: { status: "running", taskId: "00000000-0000-4000-8000-000000000009", videoKey: "xiaohongshu:other", phase: "transcribing" } });
+    render(<AnalysisPage video={video} onBack={() => undefined} />);
+    expect(await screen.findByText("另一条视频正在拆解，请稍后再试")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "取消拆解" })).not.toBeInTheDocument();
+    expect(analysis.start).not.toHaveBeenCalled();
+  });
+
+  it("applies a matching terminal event that arrives while status reconciliation is pending", async () => {
+    type PendingStatus = { status: "running"; taskId: string; videoKey: string; phase: "analyzing" };
+    let resolveStatus!: (value: PendingStatus) => void;
+    const { analysis, emit } = install();
+    analysis.status.mockImplementationOnce(() => new Promise<PendingStatus>((resolve) => { resolveStatus = resolve; }));
+    render(<AnalysisPage video={video} onBack={() => undefined} />);
+    await waitFor(() => expect(analysis.status).toHaveBeenCalledTimes(1));
+    act(() => emit({ taskId: "00000000-0000-4000-8000-000000000001", videoKey: "douyin:work-001", phase: "complete", analysisId: record.id, analysis: record }));
+    await act(async () => resolveStatus({ status: "running", taskId: "00000000-0000-4000-8000-000000000001", videoKey: "douyin:work-001", phase: "analyzing" }));
+    expect(await screen.findByText("拆解已完成")).toBeVisible();
+    expect(screen.getByText("三句话拒绝无效加班")).toBeVisible();
   });
 });

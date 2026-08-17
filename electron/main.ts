@@ -38,8 +38,15 @@ import { TranscriptSourceResolverImpl } from "./ai/transcript-source-resolver";
 import { createMockTranscriptSourceResolver } from "./ai/mock-transcript-source-resolver";
 import { MockAnalysisRuntime } from "./ai/mock-analysis-runtime";
 import { TempMediaLease } from "./ai/temp-media-lease";
+import { shouldUseDeterministicMockRuntime } from "./runtime-mode";
+import { createWindowsExactChildTreeTerminator } from "./ai/windows-process-tree-terminator";
+import { createLocalAsrRuntime } from "./ai/local-asr-runtime";
 
-const useMockConnectors = process.argv.includes("--mock-connectors");
+const useMockConnectors = shouldUseDeterministicMockRuntime({
+  isPackaged: app.isPackaged,
+  args: process.argv,
+  e2eDataDirectory: process.env.RADAR_E2E_DATA_DIR,
+});
 const mockReferenceTime = Date.now();
 type RuntimeSessionManager = Pick<
   SessionManager,
@@ -186,13 +193,20 @@ void app.whenReady().then(async () => {
       }
     },
   });
+  const systemRoot = process.env.SystemRoot;
+  const localAsrRuntime = !useMockConnectors && systemRoot !== undefined
+    ? await createLocalAsrRuntime({
+        userDataDirectory: app.getPath("userData"),
+        processTreeTerminator: createWindowsExactChildTreeTerminator({ systemRoot }),
+      })
+    : null;
   const analysisService = new AnalysisService({
     repository,
     modelRuntime,
     modelIdentifier: modelRuntime.configuration().selectedModel,
     transcriptSourceResolver: useMockConnectors
       ? createMockTranscriptSourceResolver()
-      : new TranscriptSourceResolverImpl({ sessionManager: runtime.sessionManager }),
+      : new TranscriptSourceResolverImpl({ sessionManager: runtime.sessionManager, localAsr: localAsrRuntime?.asr }),
   });
   analysisIpcLifecycle = registerAnalysisIpc({
     ipcMain,

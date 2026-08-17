@@ -39,3 +39,20 @@ Implemented the renderer-to-main local analysis workflow from a selected search 
 - No real platform download, private API, credential, prompt, temporary path, or invalid raw model response is exposed or persisted.
 - External links remain delegated through the existing official-host window security policy.
 - Task 2 transcript/media/ASR implementations were not modified.
+
+## Review fix round 1
+
+- The production resolver now fails closed unless navigation finishes on the exact official HTTPS video route and platform identity. Redirects are rejected before reading page content; login, verification, and explicit unsupported states are checked before visible evidence. Caption/body/video evidence additionally requires positive layout area, visible ancestors, and `checkVisibility` when available. Persisted video body remains metadata-only prompt evidence and is never promoted to recognized text.
+- Analysis start now carries a strict `{ videoKey, allowLocalAudio }` request. The UI defaults the clearly labelled `仅本次临时处理声音` option off. When enabled, production may capture only a visible, currently playing page video through `captureStream`/`MediaRecorder`, with duration/size/abort limits into the existing app-owned temporary lease; it never downloads or permanently saves platform media.
+- Local ASR activates only when fixed `userData/local-ai/asr/radar-asr.exe` and `model.bin` resolve to regular contained files. The sidecar receives the model path explicitly. Windows termination invokes only `%SystemRoot%/System32/taskkill.exe` with fixed `/PID <validated child pid> /T /F` arguments, `shell:false`, a bounded wait, and confirmation of both helper and exact child exits. Missing assets degrade honestly to metadata-only with an installation warning.
+- Deterministic mocks require all three gates: unpackaged app, explicit `--mock-connectors`, and an absolute `*-user-data` directory contained under the workspace's Playwright `test-results` root. Packaged builds always use production/fail-closed wiring.
+- The analysis page subscribes before reconciling main-process status, reattaches only a matching running task and its phase, consumes a matching terminal event that arrived during navigation, and then loads history without allowing stale history to overwrite an active retry. A different video's active task is shown as blocked and is never adopted.
+
+### Round 1 TDD and verification evidence
+
+- Initial RED: four missing production modules plus 17 behavioral failures reproduced untrusted stored-body transcripts, absent opt-in media capture/ASR wiring, permissive mock mode, legacy start IPC, and automatic/stale renderer workflow behavior.
+- Focused GREEN: 10 files, 60 tests passed. Browser-executed MediaRecorder coverage verifies actual visible playback bytes, and fail-closed ordering assertions prove redirects are not read and page-state content is checked before evidence collection.
+- Full workspace Vitest: 47 files, 594 tests passed.
+- TypeScript typecheck: passed.
+- Production build and compiled SQLite runtime: passed; runtime test loaded the built database and migrations 001–006.
+- Electron Playwright E2E: 4/4 passed, including analysis cancel, empty temporary lease root, opted-in ASR retry, caption/ASR/metadata acceptance, restart, and history restoration. The final post-hardening rerun again passed all four test bodies; Playwright then reported a worker-teardown timeout after earlier deliberately fail-closed production-mode launches, matching the repository's documented Windows runner limitation.

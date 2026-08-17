@@ -94,10 +94,10 @@ export interface RadarApi {
   analysis?: {
     health(): Promise<LocalModelHealth>;
     models(): Promise<LocalModelInfo[]>;
-    start(videoKey: string): Promise<AnalysisStartResult>;
+    start(request: { videoKey: string; allowLocalAudio: boolean }): Promise<AnalysisStartResult>;
     cancel(taskId: string): Promise<{ cancelled: boolean }>;
     retry(analysisId: string): Promise<AnalysisStartResult | { status: "not-found" }>;
-    status(): Promise<{ status: "idle" } | { status: "running"; taskId: string; videoKey: string }>;
+    status(): Promise<AnalysisStatusResult>;
     history(videoKey: string): Promise<StoredVideoAnalysis[]>;
     onProgress(listener: (event: AnalysisProgressEvent) => void): () => void;
   };
@@ -109,6 +109,10 @@ export type AnalysisStartResult =
   | { status: "shutting-down" };
 
 export type AnalysisPhase = "preparing" | "transcribing" | "analyzing" | "complete" | "failed" | "cancelled";
+
+export type AnalysisStatusResult =
+  | { status: "idle"; lastEvent: AnalysisProgressEvent | null }
+  | { status: "running"; taskId: string; videoKey: string; phase: "preparing" | "transcribing" | "analyzing" };
 
 export interface AnalysisProgressEvent {
   taskId: string;

@@ -30,6 +30,16 @@ describe("AsrSidecar", () => {
     expect(spawn).toHaveBeenCalledWith(executable, ["--input", mediaPath, "--format", "json"], expect.objectContaining({ shell: false, windowsHide: true }));
   });
 
+  it("passes only the trusted absolute model path when production config supplies one", async () => {
+    const child = new FakeChild(); const spawn = vi.fn(() => child);
+    const modelPath = path.resolve("test-model", "model.bin");
+    const sidecar = new AsrSidecar({ executable, modelPath, spawn, processTreeTerminator: async () => undefined });
+    const pending = sidecar.transcribe(mediaPath, new AbortController().signal);
+    child.stdout.end(JSON.stringify({ text: "识别文本", language: "zh" })); child.emit("exit", 0, null);
+    await pending;
+    expect(spawn).toHaveBeenCalledWith(executable, ["--input", mediaPath, "--model", modelPath, "--format", "json"], expect.objectContaining({ shell: false }));
+  });
+
   it("rejects a relative executable or media path before spawning", async () => {
     expect(() => new AsrSidecar({ executable: "relative.exe", spawn: vi.fn(), processTreeTerminator: async () => undefined })).toThrow(AsrSidecarError);
     const spawn = vi.fn();

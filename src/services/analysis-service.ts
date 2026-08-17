@@ -47,10 +47,11 @@ export interface TrustedTranscriptSource {
   playback: "normal" | "unavailable";
   localAudioOptIn: boolean;
   transcriptService: AnalysisTranscriptService;
+  dispose?(): Promise<void>;
 }
 
 export interface TranscriptSourceResolver {
-  resolve(video: VideoRecord, signal: AbortSignal): Promise<TrustedTranscriptSource>;
+  resolve(video: VideoRecord, signal: AbortSignal, options?: { allowLocalAudio: boolean }): Promise<TrustedTranscriptSource>;
 }
 
 interface AnalysisServiceOptions {
@@ -153,6 +154,7 @@ export class AnalysisService {
     signal: AbortSignal,
     onPhase?: (phase: "transcribing" | "analyzing") => void,
     workflowTaskId?: string,
+    allowLocalAudio = false,
   ): Promise<VideoAnalysis> {
     throwIfAborted(signal);
     const video = this.#options.repository.findVideoByStableKey(videoKey);
@@ -163,8 +165,7 @@ export class AnalysisService {
     onPhase?.("transcribing");
     const resolvedSource = this.#options.transcriptSourceResolver === undefined
       ? null
-      : await this.#options.transcriptSourceResolver.resolve(video, signal);
-    throwIfAborted(signal);
+      : await this.#options.transcriptSourceResolver.resolve(video, signal, { allowLocalAudio });
     const transcript = resolvedSource === null
       ? {
           mode: "metadata-only" as const,
@@ -172,15 +173,20 @@ export class AnalysisService {
           language: null,
           warnings: ["trusted-source-unavailable", "full-transcript-unavailable"],
         }
-      : await resolvedSource.transcriptService.acquire({
-          taskId,
-          platform: video.platform,
-          canonicalUrl: video.canonicalUrl,
-          title: video.title,
-          body: resolvedSource.body,
-          visibleCaption: resolvedSource.visibleCaption,
-          playback: resolvedSource.localAudioOptIn ? resolvedSource.playback : "unavailable",
-        }, signal);
+      : await (async () => {
+          try {
+            throwIfAborted(signal);
+            return await resolvedSource.transcriptService.acquire({
+              taskId,
+              platform: video.platform,
+              canonicalUrl: video.canonicalUrl,
+              title: video.title,
+              body: resolvedSource.body,
+              visibleCaption: resolvedSource.visibleCaption,
+              playback: resolvedSource.localAudioOptIn ? resolvedSource.playback : "unavailable",
+            }, signal);
+          } finally { await resolvedSource.dispose?.(); }
+        })();
     throwIfAborted(signal);
 
     onPhase?.("analyzing");

@@ -10,11 +10,11 @@ export function createMockTranscriptSourceResolver(): TranscriptSourceResolver {
   });
   const metadata = new TranscriptService({ allowLocalAudio: false });
   return {
-    async resolve(video, signal) {
+    async resolve(video, signal, options = { allowLocalAudio: false }) {
       if (signal.aborted) throw new DOMException("cancelled", "AbortError");
       const index = Number(video.platformVideoId?.match(/(\d+)$/)?.[1] ?? 3);
       if (index % 3 === 1) return { visibleCaption: "这是页面上公开可见的字幕内容", body: video.body, playback: "unavailable", localAudioOptIn: false, transcriptService: caption };
-      if (index % 3 === 2) return { visibleCaption: null, body: null, playback: "normal", localAudioOptIn: true, transcriptService: asr };
+      if (index % 3 === 2 && options.allowLocalAudio) return { visibleCaption: null, body: null, playback: "normal", localAudioOptIn: true, transcriptService: asr };
       return { visibleCaption: null, body: null, playback: "unavailable", localAudioOptIn: false, transcriptService: metadata };
     },
   };

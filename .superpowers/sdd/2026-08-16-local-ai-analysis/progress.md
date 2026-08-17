@@ -9,3 +9,4 @@
 - Task 2 review round 2 — synchronously consume child/stdout/stderr errors throughout pending ASR tree termination and remove the temporary sinks at settlement.
 - Task 3 review round 1 — bind analysis to trusted selected-page transcript contexts, preserve history across URL-to-ID upgrades, and order equal-time analyses by database insertion.
 - Task 4 — complete local analysis workflow UI, strict IPC lifecycle, production/mock runtime wiring, cancellation/retry/history, and desktop E2E acceptance; verification recorded in `task-4-report.md`.
+- Task 4 review round 1 — fail-closed visible selected-page evidence, per-run visible-playback audio opt-in, trusted local ASR assets with exact-child Windows termination, packaged mock lockout, and renderer task reconciliation; full verification recorded in `task-4-report.md`.
