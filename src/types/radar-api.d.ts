@@ -96,6 +96,7 @@ export interface RadarApi {
     generate(request: { taskId: string; model: string; prompt: string }): Promise<
       | { status: "completed"; result: { model: string; response: string } }
       | { status: "busy"; activeTaskId: string }
+      | { status: "shutting-down" }
     >;
     cancel(request: { taskId: string }): Promise<{ cancelled: boolean }>;
   };

@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { RadarApi } from "../src/types/radar-api";
+
+type AnalysisGenerateResult = Awaited<ReturnType<NonNullable<RadarApi["analysis"]>["generate"]>>;
 
 const exposeInMainWorld = vi.fn();
 const invoke = vi.fn();
@@ -56,5 +59,18 @@ describe("preload trending bridge", () => {
       ["radar:analysis:generate", request],
       ["radar:analysis:cancel", { taskId: request.taskId }],
     ]);
+  });
+
+  it("preserves the public shutting-down generation result", async () => {
+    const shuttingDown: AnalysisGenerateResult = { status: "shutting-down" };
+    invoke.mockResolvedValueOnce(shuttingDown);
+    const api = exposeInMainWorld.mock.calls[0][1] as RadarApi;
+    const result = await api.analysis?.generate({
+      taskId: "00000000-0000-4000-8000-000000000001",
+      model: "qwen2.5:3b",
+      prompt: "analyze",
+    });
+
+    expect(result).toEqual(shuttingDown);
   });
 });

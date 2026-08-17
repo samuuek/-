@@ -62,10 +62,12 @@ describe("initializePlatformRuntime", () => {
     expect(registerAccountIpc).toHaveBeenCalledWith(sessionManager);
   });
 
-  it("serializes one before-quit drain before database close and permits the final recursive quit", async () => {
+  it("starts idempotent analysis cancellation before waiting for other before-quit drains", async () => {
     const order: string[] = [];
+    let releaseSearch!: () => void;
+    const searchSettled = new Promise<void>((resolve) => { releaseSearch = resolve; });
     const shutdown = createApplicationShutdown({
-      shutdownSearch: async () => { order.push("search"); },
+      shutdownSearch: async () => { order.push("search"); await searchSettled; },
       shutdownTrending: async () => { order.push("trending"); },
       shutdownAnalysis: async () => { order.push("analysis"); },
       closeSessions: async () => { order.push("sessions"); },
@@ -77,38 +79,51 @@ describe("initializePlatformRuntime", () => {
 
     const first = shutdown(firstEvent);
     const repeated = shutdown(repeatedEvent);
+    expect(order).toEqual(["analysis", "search"]);
+    releaseSearch();
     await Promise.all([first, repeated]);
 
     expect(firstEvent.preventDefault).toHaveBeenCalledOnce();
     expect(repeatedEvent.preventDefault).toHaveBeenCalledOnce();
-    expect(order).toEqual(["search", "trending", "analysis", "sessions", "database", "quit"]);
+    expect(order).toEqual(["analysis", "search", "trending", "sessions", "database", "quit"]);
 
     const recursiveEvent = { preventDefault: vi.fn() };
     await shutdown(recursiveEvent);
     expect(recursiveEvent.preventDefault).not.toHaveBeenCalled();
-    expect(order).toEqual(["search", "trending", "analysis", "sessions", "database", "quit"]);
+    expect(order).toEqual(["analysis", "search", "trending", "sessions", "database", "quit"]);
   });
 
-  it("waits for an active search to finish before quitting after the last Windows window closes", async () => {
+  it("immediately cancels analysis and awaits its settlement when the last Windows window closes", async () => {
     const order: string[] = [];
     let releaseSearch!: () => void;
+    let releaseAnalysis!: () => void;
     const searchIdle = new Promise<void>((resolve) => { releaseSearch = resolve; });
+    const analysisSettled = new Promise<void>((resolve) => { releaseAnalysis = resolve; });
     const quit = vi.fn();
+    const shutdownAnalysis = vi.fn(() => {
+      order.push("analysis-shutdown");
+      return analysisSettled;
+    });
     const handleAllWindowsClosed = createWindowCloseHandler({
       platform: "win32",
       waitForSearchIdle: () => searchIdle,
       waitForTrendingIdle: async () => { order.push("trending-idle"); },
-      waitForAnalysisIdle: async () => { order.push("analysis-idle"); },
+      shutdownAnalysis,
       hasOpenWindows: () => false,
       quit,
     });
 
     const closing = handleAllWindowsClosed();
+    expect(shutdownAnalysis).toHaveBeenCalledOnce();
+    expect(order).toEqual(["analysis-shutdown"]);
     expect(quit).not.toHaveBeenCalled();
     releaseSearch();
+    await Promise.resolve();
+    expect(quit).not.toHaveBeenCalled();
+    releaseAnalysis();
     await closing;
 
-    expect(order).toEqual(["trending-idle", "analysis-idle"]);
+    expect(order).toEqual(["analysis-shutdown", "trending-idle"]);
     expect(quit).toHaveBeenCalledOnce();
   });
 
@@ -123,6 +138,35 @@ describe("initializePlatformRuntime", () => {
       quit: () => { order.push("quit"); },
     });
     await shutdown({ preventDefault: vi.fn() });
-    expect(order).toEqual(["search", "trending", "analysis", "sessions", "database", "quit"]);
+    expect(order).toEqual(["analysis", "search", "trending", "sessions", "database", "quit"]);
+  });
+
+  it("guards against synchronous before-quit reentry while analysis shutdown starts", async () => {
+    const quit = vi.fn();
+    const closeDatabase = vi.fn();
+    const reentrantEvent = { preventDefault: vi.fn() };
+    let reentered = false;
+    let shutdown!: ReturnType<typeof createApplicationShutdown>;
+    const shutdownAnalysis = vi.fn(async () => {
+      if (!reentered) {
+        reentered = true;
+        await shutdown(reentrantEvent);
+      }
+    });
+    shutdown = createApplicationShutdown({
+      shutdownSearch: async () => undefined,
+      shutdownTrending: async () => undefined,
+      shutdownAnalysis,
+      closeSessions: async () => undefined,
+      closeDatabase,
+      quit,
+    });
+
+    await shutdown({ preventDefault: vi.fn() });
+
+    expect(shutdownAnalysis).toHaveBeenCalledOnce();
+    expect(closeDatabase).toHaveBeenCalledOnce();
+    expect(quit).toHaveBeenCalledOnce();
+    expect(reentrantEvent.preventDefault).toHaveBeenCalledOnce();
   });
 });

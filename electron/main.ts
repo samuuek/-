@@ -198,7 +198,7 @@ const handleAllWindowsClosed = createWindowCloseHandler({
   platform: process.platform,
   waitForSearchIdle: () => searchIpcLifecycle?.waitForIdle() ?? Promise.resolve(),
   waitForTrendingIdle: () => trendingIpcLifecycle?.waitForIdle() ?? Promise.resolve(),
-  waitForAnalysisIdle: () => analysisIpcLifecycle?.waitForIdle() ?? Promise.resolve(),
+  shutdownAnalysis: () => analysisIpcLifecycle?.shutdown() ?? Promise.resolve(),
   hasOpenWindows: () => BrowserWindow.getAllWindows().length > 0,
   quit: () => app.quit(),
 });

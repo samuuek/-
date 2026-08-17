@@ -51,3 +51,21 @@ Implemented a loopback-only Ollama-compatible model runtime, strict single-task 
 - Production build: passed.
 - Compiled database runtime: 1 file, 1 test passed.
 - Electron E2E: 3 workflows passed in 18.7 seconds.
+
+## Review fix round 2
+
+- Windows last-window handling now starts the idempotent analysis shutdown immediately, then coordinates search, trending, and exact analysis settlement before quitting. An active local generation is aborted instead of waiting for its 120-second timeout.
+- Before-quit also starts analysis shutdown before awaiting search or trending. A synchronous reentry guard prevents duplicate cleanup/database close/final quit while the analysis abort is being initiated.
+- Analysis cleanup rejection is consumed immediately and cannot create an unhandled rejection while other resources drain; session and database cleanup still continue.
+- The public renderer contract now includes `{ status: "shutting-down" }` and the preload contract test proves this value crosses unchanged.
+
+### Round 2 TDD evidence
+
+- Initial focused RED: main-runtime had three expected behavioral failures; typecheck rejected both the new window-close shutdown option and the missing renderer `shutting-down` union.
+- A dedicated reentry regression then failed with two analysis shutdown calls before the guard was added.
+- Focused lifecycle/contract GREEN: 3 files, 15 tests passed.
+- TypeScript typecheck: passed.
+- Full workspace Vitest: 37 files, 512 tests passed.
+- Production build: passed.
+- Compiled database runtime: 1 file, 1 test passed.
+- Electron E2E with Playwright browser diagnostics enabled: 3 workflows passed in 16.2 seconds and every launched process reported exit code 0. Two prior runs without diagnostics passed all three scenarios but hit the known worker-teardown timeout after completion; no application assertion failed.

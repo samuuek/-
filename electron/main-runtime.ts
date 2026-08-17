@@ -37,6 +37,14 @@ export interface BeforeQuitEvent {
   preventDefault(): void;
 }
 
+function startCleanup(operation: () => Promise<void>): Promise<void> {
+  try {
+    return operation().then(() => undefined, () => undefined);
+  } catch {
+    return Promise.resolve();
+  }
+}
+
 export function createApplicationShutdown(options: ApplicationShutdownOptions) {
   let pending: Promise<void> | null = null;
   let completed = false;
@@ -44,6 +52,9 @@ export function createApplicationShutdown(options: ApplicationShutdownOptions) {
     if (completed) return Promise.resolve();
     event.preventDefault();
     if (pending !== null) return pending;
+    // Guard synchronous reentry while aborting analysis constructs the real drain.
+    pending = Promise.resolve();
+    const analysisShutdown = startCleanup(options.shutdownAnalysis);
     pending = (async () => {
       try {
         await options.shutdownSearch();
@@ -55,11 +66,7 @@ export function createApplicationShutdown(options: ApplicationShutdownOptions) {
       } catch {
         // Continue closing owned resources after a bounded trending cleanup failure.
       }
-      try {
-        await options.shutdownAnalysis();
-      } catch {
-        // Continue closing owned resources after a bounded analysis cleanup failure.
-      }
+      await analysisShutdown;
       try {
         await options.closeSessions();
       } catch {
@@ -80,7 +87,7 @@ export interface WindowCloseHandlerOptions {
   platform: NodeJS.Platform;
   waitForSearchIdle(): Promise<void>;
   waitForTrendingIdle(): Promise<void>;
-  waitForAnalysisIdle(): Promise<void>;
+  shutdownAnalysis(): Promise<void>;
   hasOpenWindows(): boolean;
   quit(): void;
 }
@@ -88,9 +95,10 @@ export interface WindowCloseHandlerOptions {
 export function createWindowCloseHandler(options: WindowCloseHandlerOptions) {
   return async (): Promise<void> => {
     if (options.platform === "darwin") return;
+    const analysisShutdown = startCleanup(options.shutdownAnalysis);
     await options.waitForSearchIdle();
     await options.waitForTrendingIdle();
-    await options.waitForAnalysisIdle();
+    await analysisShutdown;
     if (!options.hasOpenWindows()) options.quit();
   };
 }
