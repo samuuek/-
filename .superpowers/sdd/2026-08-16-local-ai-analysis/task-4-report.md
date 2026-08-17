@@ -56,3 +56,18 @@ Implemented the renderer-to-main local analysis workflow from a selected search 
 - TypeScript typecheck: passed.
 - Production build and compiled SQLite runtime: passed; runtime test loaded the built database and migrations 001–006.
 - Electron Playwright E2E: 4/4 passed, including analysis cancel, empty temporary lease root, opted-in ASR retry, caption/ASR/metadata acceptance, restart, and history restoration. The final post-hardening rerun again passed all four test bodies; Playwright then reported a worker-teardown timeout after earlier deliberately fail-closed production-mode launches, matching the repository's documented Windows runner limitation.
+
+## Review fix round 2
+
+- Analysis detail pages now use a dedicated `detectAnalysisEvidencePageState` contract instead of the search-oriented page classifier. Verification and login signals have highest priority, followed by explicit unsupported and detail-empty states. Only the exact official Douyin `/video/{id}` or Xiaohongshu `/explore/{id}` route with visible caption/body/video evidence and no visible skeleton can become `content`; every other terminal state fails closed to metadata-only.
+- Detail evidence no longer accepts the generic page `main` shell as body text. Platform detail selectors cover visible Douyin captions and Xiaohongshu note bodies, while the existing positive-area, ancestor-style, and `checkVisibility` requirements still apply.
+- An official SPA shell receives a short, abort-aware hydration window. URL, title, page text, evidence, and skeleton state are captured in one coherent browser-context snapshot and raced against one absolute deadline and the caller's abort signal. Pending navigation/inspection is bounded, late evidence is discarded, and the page is closed. Persistent shells, route changes, empty pages, unsupported pages, and navigation errors return no trusted caption/body/playback evidence.
+- Detail routes require one nonempty decoded path segment. ID-less URL fallbacks must still be exact platform detail paths, while malformed platform IDs containing raw or encoded separators fail closed.
+
+### Round 2 TDD and verification evidence
+
+- Initial RED: one missing dedicated-state suite plus three resolver failures reproduced shell text promoted to trusted body, no bounded hydration retry, and ignored abort during hydration. Additional RED cycles proved the Xiaohongshu detail selector, inspection deadline, coherent route/safety snapshot, permanently pending inspection deadline/abort, ID-less generic routes, and raw/encoded separator rejection.
+- Focused GREEN: 3 files, 70 tests passed, including Douyin/Xiaohongshu content fixtures, empty/unsupported/shell states, login/verification priority, wrong and malformed routes, shell-to-content hydration, pending-operation timeout, and abort.
+- Serialized full workspace Vitest: 48 files, 613 tests passed.
+- TypeScript typecheck, production build, and compiled SQLite runtime: passed.
+- Electron Playwright E2E: 4/4 passed cleanly in 29.7 seconds.

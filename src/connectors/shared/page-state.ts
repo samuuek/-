@@ -57,6 +57,18 @@ export function hasExplicitUnsupportedPageSignal(
   return hasSignal(EXPLICIT_UNSUPPORTED_SIGNAL, input);
 }
 
+export function hasVerificationPageSignal(input: PageStateInput): boolean {
+  return hasSignal(VERIFICATION_SIGNAL, input) || VERIFICATION_PATH_SIGNAL.test(pathname(input.url));
+}
+
+export function hasLoggedOutPageSignal(input: PageStateInput): boolean {
+  return hasSignal(LOGGED_OUT_SIGNAL, input) || /(?:^|\/)(?:login|signin|sign-in)(?:\/|$)/.test(pathname(input.url));
+}
+
+export function hasEmptyPageSignal(input: Pick<PageStateInput, "title" | "text">): boolean {
+  return hasSignal(EMPTY_SIGNAL, input);
+}
+
 function pathname(url: string): string {
   try {
     return new URL(url).pathname.toLowerCase();
@@ -80,20 +92,13 @@ function isPlatformUrl(url: string): boolean {
 export function detectPageState(input: PageStateInput): PageState {
   const fields = fieldTexts(input);
   const text = fields.join("\n");
-  const path = pathname(input.url);
 
   // Safety states take precedence so a mixed page never causes more automation.
-  if (
-    hasSignal(VERIFICATION_SIGNAL, input)
-    || VERIFICATION_PATH_SIGNAL.test(path)
-  ) {
+  if (hasVerificationPageSignal(input)) {
     return "verification";
   }
 
-  if (
-    hasSignal(LOGGED_OUT_SIGNAL, input)
-    || /(?:^|\/)(?:login|signin|sign-in)(?:\/|$)/.test(path)
-  ) {
+  if (hasLoggedOutPageSignal(input)) {
     return "logged-out";
   }
 
@@ -101,7 +106,7 @@ export function detectPageState(input: PageStateInput): PageState {
     return "unsupported";
   }
 
-  if (hasSignal(EMPTY_SIGNAL, input)) {
+  if (hasEmptyPageSignal(input)) {
     return "empty";
   }
 

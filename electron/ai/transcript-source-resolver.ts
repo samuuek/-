@@ -3,21 +3,31 @@ import type { VideoRecord } from "../../src/domain/video";
 import type { TranscriptSourceResolver, TrustedTranscriptSource } from "../../src/services/analysis-service";
 import { TranscriptService } from "./transcript-service";
 import type { PersistentBrowserContext } from "../browser/session-manager";
-import { detectPageState, hasExplicitUnsupportedPageSignal } from "../../src/connectors/shared/page-state";
 import { VisiblePlaybackMediaProvider } from "./visible-playback-media-provider";
 import type { AsrSidecar } from "./asr-sidecar";
+import {
+  detectAnalysisEvidencePageState,
+  isExpectedAnalysisVideoRoute,
+  type AnalysisVisibleEvidence,
+} from "./analysis-evidence-page-state";
 
 interface SessionSource { getContext(platform: VideoRecord["platform"]): Promise<PersistentBrowserContext | null> }
-interface ResolverOptions { sessionManager: SessionSource; localAsr?: AsrSidecar | null }
+interface ResolverOptions {
+  sessionManager: SessionSource;
+  localAsr?: AsrSidecar | null;
+  hydrationTimeoutMs?: number;
+  hydrationPollMs?: number;
+}
 interface ResolveOptions { allowLocalAudio: boolean }
-export interface VisiblePageEvidence { caption: string | null; body: string | null; hasVisibleVideo: boolean }
+export type VisiblePageEvidence = AnalysisVisibleEvidence;
+interface AnalysisPageInspection { url: string; title: string; text: string; evidence: VisiblePageEvidence; hasSkeleton: boolean }
 
 function bounded(value: string | null): string | null {
   const normalized = value?.replace(/\s+/g, " ").trim() ?? "";
   return normalized === "" ? null : normalized.slice(0, 20_000);
 }
 
-export function collectVisiblePageEvidence(root: Document = document): VisiblePageEvidence {
+export function collectAnalysisPageInspection(root: Document = document, url: string = location.href, title: string = document.title): AnalysisPageInspection {
   const visible = (element: Element): boolean => {
     const rect = element.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return false;
@@ -36,30 +46,50 @@ export function collectVisiblePageEvidence(root: Document = document): VisiblePa
     }
     return null;
   };
-  return {
+  const evidence = {
     caption: firstText(["[data-e2e=video-desc]", "[data-testid=video-caption]", ".video-info-detail", ".note-text"]),
-    body: firstText(["article", "main", ".desc", ".content"]),
+    body: firstText(["article", "[data-testid=note-content]", ".note-content", ".desc", ".content"]),
     hasVisibleVideo: [...root.querySelectorAll("video")].some(visible),
   };
+  const hasSkeleton = [...root.querySelectorAll("[aria-busy=true],.skeleton,[class*=skeleton],[class*=loading]")].some(visible);
+  return { url, title, text: root.body?.textContent ?? "", evidence, hasSkeleton };
 }
 
-function expectedOfficialRoute(video: VideoRecord, rawFinalUrl: string): boolean {
-  try {
-    const selected = new URL(video.canonicalUrl); const final = new URL(rawFinalUrl);
-    const host = video.platform === "douyin" ? "www.douyin.com" : "www.xiaohongshu.com";
-    if (final.protocol !== "https:" || final.hostname !== host || final.username !== "" || final.password !== "") return false;
-    if (video.platformVideoId === null) return final.pathname.replace(/\/$/, "") === selected.pathname.replace(/\/$/, "");
-    const prefix = video.platform === "douyin" ? "/video/" : "/explore/";
-    return decodeURIComponent(final.pathname).replace(/\/$/, "") === `${prefix}${video.platformVideoId}`;
-  } catch { return false; }
+export function collectVisiblePageEvidence(root: Document = document): VisiblePageEvidence {
+  return collectAnalysisPageInspection(root, "", "").evidence;
 }
 
 function assertSelectedUrl(video: VideoRecord): void {
-  if (!expectedOfficialRoute(video, video.canonicalUrl)) throw new Error("unsafe-video-url");
+  if (!isExpectedAnalysisVideoRoute(video, video.canonicalUrl)) throw new Error("unsafe-video-url");
 }
 
 function abortIfNeeded(signal: AbortSignal): void {
   if (signal.aborted) throw new DOMException("Transcript source resolution cancelled", "AbortError");
+}
+
+function positive(value: number | undefined, fallback: number): number {
+  return Number.isSafeInteger(value) && value !== undefined && value > 0 ? value : fallback;
+}
+
+function abortableDelay(durationMs: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(new DOMException("Transcript source resolution cancelled", "AbortError"));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { signal.removeEventListener("abort", onAbort); resolve(); }, durationMs);
+    const onAbort = () => { clearTimeout(timer); reject(new DOMException("Transcript source resolution cancelled", "AbortError")); };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function awaitBounded<T>(operation: Promise<T>, deadline: number, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new DOMException("Transcript source resolution cancelled", "AbortError"));
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (callback: () => void) => { if (settled) return; settled = true; clearTimeout(timer); signal.removeEventListener("abort", onAbort); callback(); };
+    const onAbort = () => finish(() => reject(new DOMException("Transcript source resolution cancelled", "AbortError")));
+    const timer = setTimeout(() => finish(() => reject(new Error("analysis-page-deadline"))), Math.max(0, deadline - Date.now()));
+    signal.addEventListener("abort", onAbort, { once: true });
+    void operation.then((value) => finish(() => resolve(value)), (error: unknown) => finish(() => reject(error)));
+  });
 }
 
 export class TranscriptSourceResolverImpl implements TranscriptSourceResolver {
@@ -72,18 +102,26 @@ export class TranscriptSourceResolverImpl implements TranscriptSourceResolver {
     if (context?.newPage === undefined) return this.fallback(request.allowLocalAudio);
     const page = await context.newPage(); let pageOwnedBySource = false;
     try {
-      await page.goto(video.canonicalUrl, { waitUntil: "domcontentloaded", timeout: 15_000 }); abortIfNeeded(signal);
+      await awaitBounded(page.goto(video.canonicalUrl, { waitUntil: "domcontentloaded", timeout: 15_000 }), Date.now() + 15_000, signal); abortIfNeeded(signal);
       const finalUrl = page.url();
-      if (!expectedOfficialRoute(video, finalUrl)) return this.fallback(request.allowLocalAudio);
-      const title = await page.title(); abortIfNeeded(signal);
-      const text = await page.evaluate(() => document.body?.textContent ?? "");
-      abortIfNeeded(signal);
-      const state = detectPageState({ url: finalUrl, title, text });
-      if (state === "logged-out" || state === "verification"
-        || hasExplicitUnsupportedPageSignal({ title, text })) return this.fallback(request.allowLocalAudio);
-      const evidence = await page.evaluate(collectVisiblePageEvidence as unknown as (arg: void) => VisiblePageEvidence, undefined);
-      abortIfNeeded(signal);
-      const visible = { caption: bounded(evidence.caption), body: bounded(evidence.body), hasVisibleVideo: evidence.hasVisibleVideo };
+      if (!isExpectedAnalysisVideoRoute(video, finalUrl)) return this.fallback(request.allowLocalAudio);
+      const deadline = Date.now() + positive(this.#options.hydrationTimeoutMs, 2_000);
+      const pollMs = positive(this.#options.hydrationPollMs, 100);
+      let visible: VisiblePageEvidence | null = null;
+      while (visible === null) {
+        abortIfNeeded(signal);
+        const inspection = await awaitBounded(
+          page.evaluate(collectAnalysisPageInspection as unknown as (arg: void) => AnalysisPageInspection, undefined),
+          deadline,
+          signal,
+        ); abortIfNeeded(signal);
+        if (Date.now() >= deadline) return this.fallback(request.allowLocalAudio);
+        const candidate = { caption: bounded(inspection.evidence.caption), body: bounded(inspection.evidence.body), hasVisibleVideo: inspection.evidence.hasVisibleVideo };
+        const state = detectAnalysisEvidencePageState({ video, url: inspection.url, title: inspection.title, text: inspection.text, evidence: candidate, hasSkeleton: inspection.hasSkeleton });
+        if (state === "content") visible = candidate;
+        else if (state !== "shell" || Date.now() >= deadline) return this.fallback(request.allowLocalAudio);
+        else await abortableDelay(Math.min(pollMs, Math.max(1, deadline - Date.now())), signal);
+      }
       if (visible.caption === null && visible.body === null && !visible.hasVisibleVideo) return this.fallback(request.allowLocalAudio);
       const audioService = new TranscriptService({
         allowLocalAudio: request.allowLocalAudio,
