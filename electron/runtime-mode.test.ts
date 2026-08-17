@@ -13,7 +13,25 @@ describe("shouldUseDeterministicMockRuntime", () => {
     expect(shouldUseDeterministicMockRuntime({ isPackaged: false, args: ["--mock-connectors"], e2eDataDirectory: "relative\\radar-e2e-runtime" })).toBe(false);
   });
 
-  it("never enables mocks in a packaged build even with every test switch", () => {
-    expect(shouldUseDeterministicMockRuntime({ isPackaged: true, args: ["--mock-connectors"], e2eDataDirectory: path.join(process.cwd(), "test-results", "runtime-mode", "user-data") })).toBe(false);
+  it("enables packaged mocks only with the extra packaged-E2E process and environment guard", () => {
+    const isolated = path.join(process.cwd(), "test-results", "runtime-mode", "packaged-user-data");
+    expect(shouldUseDeterministicMockRuntime({
+      isPackaged: true,
+      args: ["--mock-connectors", "--packaged-e2e"],
+      e2eDataDirectory: isolated,
+      packagedE2e: true,
+    })).toBe(true);
+    expect(shouldUseDeterministicMockRuntime({
+      isPackaged: true,
+      args: ["--mock-connectors", "--packaged-e2e"],
+      e2eDataDirectory: isolated,
+      packagedE2e: false,
+    })).toBe(false);
+    expect(shouldUseDeterministicMockRuntime({
+      isPackaged: true,
+      args: ["--mock-connectors"],
+      e2eDataDirectory: isolated,
+      packagedE2e: true,
+    })).toBe(false);
   });
 });

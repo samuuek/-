@@ -1,0 +1,36 @@
+appId: com.video-inspiration.radar
+productName: 视频灵感雷达
+copyright: Copyright © 2026
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - "!dist/e2e/**/*"
+  - package.json
+asar: true
+npmRebuild: false
+electronDist: node_modules/electron/dist
+asarUnpack:
+  - node_modules/better-sqlite3/**/*
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  executableName: 视频灵感雷达
+  artifactName: ${productName}-${version}-${arch}-setup.${ext}
+  requestedExecutionLevel: asInvoker
+  forceCodeSigning: false
+  signAndEditExecutable: true
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: false
+  deleteAppDataOnUninstall: false
+  include: build/installer.nsh
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 视频灵感雷达
+  uninstallDisplayName: 视频灵感雷达

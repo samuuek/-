@@ -51,6 +51,7 @@ const useMockConnectors = shouldUseDeterministicMockRuntime({
   isPackaged: app.isPackaged,
   args: process.argv,
   e2eDataDirectory: process.env.RADAR_E2E_DATA_DIR,
+  packagedE2e: process.env.RADAR_PACKAGED_E2E === "1",
 });
 const mockReferenceTime = Date.now();
 type RuntimeSessionManager = Pick<
@@ -59,9 +60,10 @@ type RuntimeSessionManager = Pick<
   | "retainRecoveryPage" | "claimRecoveryPage" | "focusRecoveryPage" | "closeAll"
 >;
 
-if (useMockConnectors && process.env.RADAR_E2E_DATA_DIR) {
-  app.setPath("userData", process.env.RADAR_E2E_DATA_DIR);
-}
+const applicationUserDataDirectory = useMockConnectors && process.env.RADAR_E2E_DATA_DIR
+  ? process.env.RADAR_E2E_DATA_DIR
+  : path.join(app.getPath("appData"), "video-inspiration-radar");
+app.setPath("userData", applicationUserDataDirectory);
 
 const database = openDatabase(path.join(app.getPath("userData"), "video-inspiration-radar.sqlite"));
 const repository = new VideoRepository(database);
