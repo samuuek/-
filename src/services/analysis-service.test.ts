@@ -1,0 +1,211 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { videoAnalysisSchema } from "../domain/analysis";
+import type { VideoRecord } from "../domain/video";
+import {
+  AnalysisGenerationError,
+  AnalysisService,
+  VideoNotFoundError,
+} from "./analysis-service";
+
+const video: VideoRecord = {
+  platform: "douyin",
+  platformVideoId: "video-001",
+  canonicalUrl: "https://www.douyin.com/video/video-001",
+  authorPlatformId: "author-001",
+  authorName: "作者",
+  authorUrl: "https://www.douyin.com/user/author-001",
+  title: "三步做好工作汇报",
+  body: "正文",
+  contentType: "video",
+  hashtags: ["工作汇报"],
+  publishedAt: "2026-08-01T00:00:00Z",
+  followers: 4_000,
+  likes: 12_000,
+  comments: 200,
+  collections: 100,
+  shares: 50,
+  capturedAt: "2026-08-16T00:00:00Z",
+};
+
+const aiPayload = {
+  summary: "用三步框架解决工作汇报问题",
+  audience: ["职场新人"],
+  contentType: "教程",
+  hook: "汇报总被打回？",
+  structure: [{ section: "开头", purpose: "提出痛点", evidence: "汇报总被打回" }],
+  emotions: ["焦虑", "获得感"],
+  painPoints: ["汇报缺少结构"],
+  benefits: ["可直接套用"],
+  callToAction: "收藏",
+  script: "汇报总被打回？先说结论。",
+  viralFactors: ["明确痛点", "低门槛步骤"],
+  reusableFormula: "痛点 + 三步方法 + 行动号召",
+};
+
+function harness(options?: {
+  transcript?: { mode: "caption" | "asr" | "metadata-only"; text: string | null; language: string | null; warnings: string[] };
+  responses?: string[];
+  found?: VideoRecord | null;
+  afterTranscript?: () => void;
+  afterGenerate?: () => void;
+}) {
+  const transcript = options?.transcript ?? { mode: "caption" as const, text: "汇报总被打回？先说结论。", language: "zh", warnings: [] };
+  const responses = [...(options?.responses ?? [JSON.stringify(aiPayload)])];
+  const repository = {
+    findVideoByStableKey: vi.fn(() => options?.found === undefined ? video : options.found),
+    saveAnalysis: vi.fn((input) => ({ ...input })),
+  };
+  const transcriptService = {
+    acquire: vi.fn(async () => {
+      options?.afterTranscript?.();
+      return transcript;
+    }),
+  };
+  const modelRuntime = {
+    generate: vi.fn(async (_request: { taskId: string; model: string; prompt: string }, _signal?: AbortSignal) => {
+      options?.afterGenerate?.();
+      return { model: "qwen2.5:3b-q4", response: responses.shift() ?? "" };
+    }),
+  };
+  let sequence = 0;
+  const service = new AnalysisService({
+    repository,
+    transcriptService,
+    modelRuntime,
+    modelIdentifier: "qwen2.5:3b",
+    createId: () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, "0")}`,
+    now: () => new Date("2026-08-17T08:00:00.000Z"),
+  });
+  return { service, repository, transcriptService, modelRuntime };
+}
+
+describe("videoAnalysisSchema", () => {
+  const complete = {
+    completeness: "full",
+    sourceText: { mode: "caption", text: "原字幕" },
+    ...aiPayload,
+    warnings: [],
+  };
+
+  it("rejects missing completeness and prose in place of string arrays", () => {
+    const { completeness: _omitted, ...missingCompleteness } = complete;
+    expect(videoAnalysisSchema.safeParse(missingCompleteness).success).toBe(false);
+    expect(videoAnalysisSchema.safeParse({ ...complete, audience: "职场新人" }).success).toBe(false);
+  });
+
+  it("rejects script claims and non-basic completeness for metadata-only evidence", () => {
+    expect(videoAnalysisSchema.safeParse({
+      ...complete,
+      completeness: "basic",
+      sourceText: { mode: "metadata-only", text: null },
+      script: "模型猜测的原稿",
+      warnings: ["full-transcript-unavailable"],
+    }).success).toBe(false);
+    expect(videoAnalysisSchema.safeParse({
+      ...complete,
+      sourceText: { mode: "metadata-only", text: null },
+      script: null,
+      warnings: ["full-transcript-unavailable"],
+    }).success).toBe(false);
+  });
+});
+
+describe("AnalysisService", () => {
+  it("keeps recognized source text separate and persists only a validated full analysis", async () => {
+    const { service, repository, modelRuntime } = harness();
+
+    await expect(service.analyze("douyin:video-001", new AbortController().signal)).resolves.toEqual({
+      completeness: "full",
+      sourceText: { mode: "caption", text: "汇报总被打回？先说结论。" },
+      ...aiPayload,
+      warnings: [],
+    });
+    expect(repository.saveAnalysis).toHaveBeenCalledWith({
+      id: "00000000-0000-4000-8000-000000000002",
+      videoKey: "douyin:video-001",
+      schemaVersion: 1,
+      completeness: "full",
+      sourceMode: "caption",
+      analysis: expect.objectContaining({ sourceText: { mode: "caption", text: "汇报总被打回？先说结论。" } }),
+      modelIdentifier: "qwen2.5:3b-q4",
+      createdAt: "2026-08-17T08:00:00.000Z",
+      updatedAt: "2026-08-17T08:00:00.000Z",
+    });
+    const prompt = modelRuntime.generate.mock.calls[0]?.[0].prompt as string;
+    expect(prompt).toContain("不得重构、补写或声称任何没有字幕或 ASR 证据的原始脚本");
+    expect(prompt).toContain("汇报总被打回？先说结论。");
+  });
+
+  it("forces metadata-only output to basic with null source and script plus explicit warnings", async () => {
+    const { service } = harness({
+      transcript: { mode: "metadata-only", text: null, language: null, warnings: ["local-asr-unavailable", "full-transcript-unavailable"] },
+    });
+
+    await expect(service.analyze("douyin:video-001", new AbortController().signal)).resolves.toMatchObject({
+      completeness: "basic",
+      sourceText: { mode: "metadata-only", text: null },
+      script: null,
+      warnings: ["local-asr-unavailable", "full-transcript-unavailable", "metadata-only-analysis"],
+    });
+  });
+
+  it("repairs malformed model JSON exactly once and persists only the repaired result", async () => {
+    const { service, modelRuntime, repository } = harness({ responses: ["not-json SECRET", JSON.stringify(aiPayload)] });
+
+    await expect(service.analyze("douyin:video-001", new AbortController().signal)).resolves.toMatchObject({ summary: aiPayload.summary });
+    expect(modelRuntime.generate).toHaveBeenCalledTimes(2);
+    expect(modelRuntime.generate.mock.calls[1]?.[0].prompt).toContain("只返回符合所给 schema 的严格 JSON");
+    expect(modelRuntime.generate.mock.calls[1]?.[0].prompt).toContain('"reusableFormula":"string"');
+    expect(JSON.stringify(repository.saveAnalysis.mock.calls)).not.toContain("not-json SECRET");
+  });
+
+  it("returns a typed failure after the single schema-repair attempt also fails", async () => {
+    const { service, modelRuntime, repository } = harness({ responses: ["{}", "still invalid"] });
+
+    await expect(service.analyze("douyin:video-001", new AbortController().signal)).rejects.toBeInstanceOf(AnalysisGenerationError);
+    expect(modelRuntime.generate).toHaveBeenCalledTimes(2);
+    expect(repository.saveAnalysis).not.toHaveBeenCalled();
+  });
+
+  it("does not invent a script from metadata when no caption or ASR exists", async () => {
+    const { service } = harness({
+      transcript: { mode: "metadata-only", text: null, language: null, warnings: ["full-transcript-unavailable"] },
+      responses: [JSON.stringify({ ...aiPayload, script: "invented" })],
+    });
+
+    await expect(service.analyze("douyin:video-001", new AbortController().signal)).resolves.toMatchObject({ script: null });
+  });
+
+  it("fails safely for a missing or wrong-platform video key before transcript or model work", async () => {
+    const missing = harness({ found: null });
+
+    await expect(missing.service.analyze("xiaohongshu:video-001", new AbortController().signal)).rejects.toBeInstanceOf(VideoNotFoundError);
+    expect(missing.transcriptService.acquire).not.toHaveBeenCalled();
+    expect(missing.modelRuntime.generate).not.toHaveBeenCalled();
+  });
+
+  it("honors aborts before transcript, after transcript, after model, and before repair/persist", async () => {
+    const alreadyAborted = new AbortController();
+    alreadyAborted.abort();
+    const before = harness();
+    await expect(before.service.analyze("douyin:video-001", alreadyAborted.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(before.repository.findVideoByStableKey).not.toHaveBeenCalled();
+
+    const afterTranscriptController = new AbortController();
+    const afterTranscript = harness({ afterTranscript: () => afterTranscriptController.abort() });
+    await expect(afterTranscript.service.analyze("douyin:video-001", afterTranscriptController.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(afterTranscript.modelRuntime.generate).not.toHaveBeenCalled();
+
+    const afterModelController = new AbortController();
+    const afterModel = harness({ afterGenerate: () => afterModelController.abort() });
+    await expect(afterModel.service.analyze("douyin:video-001", afterModelController.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(afterModel.repository.saveAnalysis).not.toHaveBeenCalled();
+
+    const beforeRepairController = new AbortController();
+    const beforeRepair = harness({ responses: ["invalid"], afterGenerate: () => beforeRepairController.abort() });
+    await expect(beforeRepair.service.analyze("douyin:video-001", beforeRepairController.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(beforeRepair.modelRuntime.generate).toHaveBeenCalledOnce();
+    expect(beforeRepair.repository.saveAnalysis).not.toHaveBeenCalled();
+  });
+});

@@ -27,6 +27,7 @@ describe("ordered database migrations", () => {
       { version: 3, name: "003-search-job-recovery.sql" },
       { version: 4, name: "004-trending-discovery-snapshots.sql" },
       { version: 5, name: "005-trending-snapshot-format.sql" },
+      { version: 6, name: "006-video-analyses.sql" },
     ]);
     expect(database.pragma("table_info(search_job_results)")).toEqual(expect.arrayContaining([
       expect.objectContaining({ name: "snapshot_likes" }),
@@ -75,6 +76,7 @@ describe("ordered database migrations", () => {
       { version: 3, name: "003-search-job-recovery.sql", applied_at: expect.any(String) },
       { version: 4, name: "004-trending-discovery-snapshots.sql", applied_at: expect.any(String) },
       { version: 5, name: "005-trending-snapshot-format.sql", applied_at: expect.any(String) },
+      { version: 6, name: "006-video-analyses.sql", applied_at: expect.any(String) },
     ]);
     reopened.close();
   });

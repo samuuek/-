@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { openDatabase } from "./database";
 import { VideoRepository } from "./video-repository";
 import { qualifyingVideo } from "../../tests/fixtures/videos";
+import { videoAnalysisSchema } from "../../src/domain/analysis";
 
 function createRepository() {
   const dir = mkdtempSync(join(tmpdir(), "radar-db-"));
@@ -33,6 +34,78 @@ describe("VideoRepository", () => {
 
     expect(repository.listVideos({ limit: 20, offset: 0 })).toHaveLength(1);
     expect(repository.listVideos({ limit: 20, offset: 0 })[0]?.likes).toBe(130_000);
+  });
+
+  it("finds a video only by its exact stable platform key", () => {
+    const database = createRepository();
+    databases.push(database);
+    database.repository.upsertVideo(qualifyingVideo);
+
+    expect(database.repository.findVideoByStableKey("douyin:video-001")).toMatchObject({ platformVideoId: "video-001" });
+    expect(database.repository.findVideoByStableKey("xiaohongshu:video-001")).toBeNull();
+    expect(database.repository.findVideoByStableKey("douyin:https://www.douyin.com/video/video-001")).toBeNull();
+    expect(database.repository.findVideoByStableKey("not-a-key")).toBeNull();
+  });
+
+  it("persists validated analysis history with stable IDs and returns latest across restart", () => {
+    const directory = mkdtempSync(join(tmpdir(), "radar-analysis-history-"));
+    const filePath = join(directory, "radar.sqlite");
+    const database = openDatabase(filePath);
+    const repository = new VideoRepository(database);
+    repository.upsertVideo(qualifyingVideo);
+    const analysis = videoAnalysisSchema.parse({
+      completeness: "full",
+      sourceText: { mode: "caption", text: "原字幕" },
+      summary: "摘要",
+      audience: ["职场新人"],
+      contentType: "教程",
+      hook: "开头",
+      structure: [{ section: "开头", purpose: "吸引注意", evidence: "原字幕" }],
+      emotions: ["期待"], painPoints: ["不会汇报"], benefits: ["三步模板"], callToAction: "收藏",
+      script: "原字幕", viralFactors: ["痛点"], reusableFormula: "痛点 + 步骤", warnings: [],
+    });
+    repository.saveAnalysis({
+      id: "00000000-0000-4000-8000-000000000101",
+      videoKey: "douyin:video-001", schemaVersion: 1, completeness: "full", sourceMode: "caption",
+      analysis, modelIdentifier: "qwen2.5:3b", createdAt: "2026-08-17T08:00:00.000Z", updatedAt: "2026-08-17T08:00:00.000Z",
+    });
+    repository.saveAnalysis({
+      id: "00000000-0000-4000-8000-000000000102",
+      videoKey: "douyin:video-001", schemaVersion: 1, completeness: "full", sourceMode: "caption",
+      analysis: { ...analysis, summary: "更新摘要" }, modelIdentifier: "qwen2.5:7b",
+      createdAt: "2026-08-17T09:00:00.000Z", updatedAt: "2026-08-17T09:00:00.000Z",
+    });
+    database.close();
+
+    const reopened = openDatabase(filePath);
+    const history = new VideoRepository(reopened).listAnalysisHistory("douyin:video-001");
+    expect(history.map(({ id, analysis: value }) => ({ id, summary: value.summary }))).toEqual([
+      { id: "00000000-0000-4000-8000-000000000102", summary: "更新摘要" },
+      { id: "00000000-0000-4000-8000-000000000101", summary: "摘要" },
+    ]);
+    expect(new VideoRepository(reopened).findLatestAnalysis("douyin:video-001")?.id).toBe("00000000-0000-4000-8000-000000000102");
+    reopened.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  it("rejects wrong video keys, unvalidated JSON metadata, and sensitive persistence fields", () => {
+    const database = createRepository();
+    databases.push(database);
+    database.repository.upsertVideo(qualifyingVideo);
+    const input = {
+      id: "00000000-0000-4000-8000-000000000103",
+      videoKey: "xiaohongshu:video-001", schemaVersion: 1, completeness: "basic", sourceMode: "metadata-only",
+      analysis: {
+        completeness: "basic", sourceText: { mode: "metadata-only", text: null }, summary: "摘要", audience: [], contentType: "未知",
+        hook: null, structure: [], emotions: [], painPoints: [], benefits: [], callToAction: null, script: null,
+        viralFactors: [], reusableFormula: "待补充", warnings: ["full-transcript-unavailable"],
+      },
+      modelIdentifier: "qwen2.5:3b", createdAt: "2026-08-17T08:00:00.000Z", updatedAt: "2026-08-17T08:00:00.000Z",
+    };
+
+    expect(() => database.repository.saveAnalysis(input)).toThrow();
+    expect(() => database.repository.saveAnalysis({ ...input, videoKey: "douyin:video-001", prompt: "SECRET" })).toThrow();
+    expect(database.db.prepare("SELECT COUNT(*) AS count FROM analyses").get()).toEqual({ count: 0 });
   });
 
   it("uses the canonical URL as the duplicate key when a platform video ID is missing", () => {

@@ -14,6 +14,13 @@ import {
   type SearchRequest,
 } from "../../src/connectors/platform-connector";
 import { z } from "zod";
+import {
+  ANALYSIS_SCHEMA_VERSION,
+  videoAnalysisSchema,
+  type AnalysisCompleteness,
+  type AnalysisSourceMode,
+  type VideoAnalysis,
+} from "../../src/domain/analysis";
 
 export interface ListVideosQuery {
   limit: number;
@@ -67,6 +74,20 @@ export interface ResumableSearchJob {
   results: SearchJobResultState[];
 }
 
+export interface SaveVideoAnalysisInput {
+  id: string;
+  videoKey: string;
+  schemaVersion: typeof ANALYSIS_SCHEMA_VERSION;
+  completeness: AnalysisCompleteness;
+  sourceMode: AnalysisSourceMode;
+  analysis: VideoAnalysis;
+  modelIdentifier: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredVideoAnalysis extends SaveVideoAnalysisInput {}
+
 const platformSchema = z.enum(["douyin", "xiaohongshu"]);
 const platformStateSchema = z.enum(["pending", "running", "paused", "completed", "failed", "skipped"]);
 const resumeCursorSchema = z.object({
@@ -117,6 +138,25 @@ const storedFiltersSchema = z.object({
   publishedWithinDays: z.number().int().positive().max(3_650).nullable(),
   perPlatformLimit: z.number().int().min(1).max(200),
 }).strict();
+
+const saveVideoAnalysisSchema = z.object({
+  id: z.string().uuid(),
+  videoKey: z.string().min(1).max(2_200),
+  schemaVersion: z.literal(ANALYSIS_SCHEMA_VERSION),
+  completeness: z.enum(["full", "basic"]),
+  sourceMode: z.enum(["caption", "asr", "metadata-only"]),
+  analysis: videoAnalysisSchema,
+  modelIdentifier: z.string().trim().min(1).max(200),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+}).strict().superRefine((input, context) => {
+  if (input.completeness !== input.analysis.completeness) {
+    context.addIssue({ code: "custom", path: ["completeness"], message: "Stored completeness must match validated analysis" });
+  }
+  if (input.sourceMode !== input.analysis.sourceText.mode) {
+    context.addIssue({ code: "custom", path: ["sourceMode"], message: "Stored source mode must match validated analysis" });
+  }
+});
 
 function isSanitizedOfficialPageUrl(platform: Platform, value: string): boolean {
   try {
@@ -191,6 +231,116 @@ export class VideoRepository {
       );
       return videoId;
     })();
+  }
+
+  findVideoByStableKey(videoKey: string): VideoRecord | null {
+    const separator = videoKey.indexOf(":");
+    if (separator < 1) return null;
+    const platform = platformSchema.safeParse(videoKey.slice(0, separator));
+    const identity = videoKey.slice(separator + 1);
+    if (!platform.success || identity === "") return null;
+
+    const byCanonicalUrl = identity.startsWith("https://");
+    if (!byCanonicalUrl && identity.includes("://")) return null;
+    const predicate = byCanonicalUrl
+      ? "v.canonical_url = ? AND v.platform_video_id IS NULL"
+      : "v.platform_video_id = ?";
+    const row = this.database.prepare(`
+      SELECT
+        v.platform,
+        v.platform_video_id,
+        v.canonical_url,
+        a.platform_author_id,
+        a.name AS author_name,
+        a.author_url,
+        v.title,
+        v.body,
+        v.content_type,
+        v.hashtags_json,
+        v.published_at,
+        m.followers,
+        m.likes,
+        m.comments,
+        m.collections,
+        m.shares,
+        m.captured_at
+      FROM videos AS v
+      JOIN authors AS a ON a.id = v.author_id
+      LEFT JOIN video_metrics AS m ON m.id = (
+        SELECT latest.id FROM video_metrics AS latest
+        WHERE latest.video_id = v.id
+        ORDER BY latest.captured_at DESC, latest.id DESC LIMIT 1
+      )
+      WHERE v.platform = ? AND ${predicate}
+      LIMIT 1
+    `).get(platform.data, identity) as VideoRow | undefined;
+    return row === undefined ? null : this.mapVideoRow(row);
+  }
+
+  saveAnalysis(value: unknown): StoredVideoAnalysis {
+    const input = saveVideoAnalysisSchema.parse(value) as SaveVideoAnalysisInput;
+    const videoId = this.findVideoIdByStableKey(input.videoKey);
+    if (videoId === null) throw new Error("Cannot save analysis for a missing or mismatched video key");
+
+    this.database.prepare(`
+      INSERT INTO analyses (
+        id, video_id, mode, recognized_text, structured_breakdown_json, local_model, created_at,
+        video_key, schema_version, completeness, source_mode, validated_json, model_identifier, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      input.id,
+      videoId,
+      input.sourceMode,
+      input.analysis.sourceText.text,
+      JSON.stringify(input.analysis),
+      input.modelIdentifier,
+      input.createdAt,
+      input.videoKey,
+      input.schemaVersion,
+      input.completeness,
+      input.sourceMode,
+      JSON.stringify(input.analysis),
+      input.modelIdentifier,
+      input.updatedAt,
+    );
+    return input;
+  }
+
+  listAnalysisHistory(videoKey: string): StoredVideoAnalysis[] {
+    const videoId = this.findVideoIdByStableKey(videoKey);
+    if (videoId === null) return [];
+    const rows = this.database.prepare(`
+      SELECT id, video_key, schema_version, completeness, source_mode, validated_json,
+             model_identifier, created_at, updated_at
+      FROM analyses
+      WHERE video_id = ? AND video_key = ? AND validated_json IS NOT NULL
+      ORDER BY created_at DESC, id DESC
+    `).all(videoId, videoKey) as Array<{
+      id: string;
+      video_key: string;
+      schema_version: number;
+      completeness: AnalysisCompleteness;
+      source_mode: AnalysisSourceMode;
+      validated_json: string;
+      model_identifier: string;
+      created_at: string;
+      updated_at: string;
+    }>;
+    return rows.map((row) => saveVideoAnalysisSchema.parse({
+      id: row.id,
+      videoKey: row.video_key,
+      schemaVersion: row.schema_version,
+      completeness: row.completeness,
+      sourceMode: row.source_mode,
+      analysis: JSON.parse(row.validated_json),
+      modelIdentifier: row.model_identifier,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    })) as StoredVideoAnalysis[];
+  }
+
+  findLatestAnalysis(videoKey: string): StoredVideoAnalysis | null {
+    return this.listAnalysisHistory(videoKey)[0] ?? null;
   }
 
   recordSearchJobResult(
@@ -376,6 +526,23 @@ export class VideoRepository {
       shares: row.shares,
       capturedAt: row.captured_at,
     };
+  }
+
+  private findVideoIdByStableKey(videoKey: string): number | null {
+    const separator = videoKey.indexOf(":");
+    if (separator < 1) return null;
+    const platform = platformSchema.safeParse(videoKey.slice(0, separator));
+    const identity = videoKey.slice(separator + 1);
+    if (!platform.success || identity === "") return null;
+    const byCanonicalUrl = identity.startsWith("https://");
+    if (!byCanonicalUrl && identity.includes("://")) return null;
+    const predicate = byCanonicalUrl
+      ? "canonical_url = ? AND platform_video_id IS NULL"
+      : "platform_video_id = ?";
+    const row = this.database.prepare(`
+      SELECT id FROM videos WHERE platform = ? AND ${predicate} LIMIT 1
+    `).get(platform.data, identity) as { id: number } | undefined;
+    return row?.id ?? null;
   }
 
   createSearchJob(input: CreateSearchJobInput): SearchJob {

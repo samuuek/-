@@ -1,0 +1,206 @@
+import { randomUUID } from "node:crypto";
+
+import type { ModelGenerationRequest, ModelGenerationResult } from "../../electron/ai/model-runtime";
+import type { TranscriptResult, TranscriptSource } from "../../electron/ai/transcript-service";
+import {
+  aiAnalysisSchema,
+  ANALYSIS_SCHEMA_VERSION,
+  videoAnalysisSchema,
+  type VideoAnalysis,
+} from "../domain/analysis";
+import type { VideoRecord } from "../domain/video";
+
+export class AnalysisGenerationError extends Error {
+  override readonly name = "AnalysisGenerationError";
+}
+
+export class VideoNotFoundError extends Error {
+  override readonly name = "VideoNotFoundError";
+}
+
+interface AnalysisRepository {
+  findVideoByStableKey(videoKey: string): VideoRecord | null;
+  saveAnalysis(input: {
+    id: string;
+    videoKey: string;
+    schemaVersion: typeof ANALYSIS_SCHEMA_VERSION;
+    completeness: VideoAnalysis["completeness"];
+    sourceMode: VideoAnalysis["sourceText"]["mode"];
+    analysis: VideoAnalysis;
+    modelIdentifier: string;
+    createdAt: string;
+    updatedAt: string;
+  }): unknown;
+}
+
+interface AnalysisTranscriptService {
+  acquire(video: TranscriptSource, signal: AbortSignal): Promise<TranscriptResult>;
+}
+
+interface AnalysisModelRuntime {
+  generate(request: ModelGenerationRequest, signal?: AbortSignal): Promise<ModelGenerationResult>;
+}
+
+interface AnalysisServiceOptions {
+  repository: AnalysisRepository;
+  transcriptService: AnalysisTranscriptService;
+  modelRuntime: AnalysisModelRuntime;
+  modelIdentifier: string;
+  createId?: () => string;
+  now?: () => Date;
+}
+
+function throwIfAborted(signal: AbortSignal): void {
+  if (signal.aborted) throw new DOMException("Video analysis cancelled", "AbortError");
+}
+
+function uniqueWarnings(warnings: string[]): string[] {
+  return [...new Set(warnings)];
+}
+
+function parseModelAnalysis(raw: string) {
+  try {
+    return aiAnalysisSchema.safeParse(JSON.parse(raw));
+  } catch {
+    return aiAnalysisSchema.safeParse(undefined);
+  }
+}
+
+function evidenceFor(video: VideoRecord, transcript: TranscriptResult) {
+  return {
+    video: {
+      platform: video.platform,
+      title: video.title,
+      body: video.body,
+      contentType: video.contentType,
+      hashtags: video.hashtags,
+      publishedAt: video.publishedAt,
+      followers: video.followers,
+      likes: video.likes,
+      comments: video.comments,
+      collections: video.collections,
+      shares: video.shares,
+    },
+    sourceText: {
+      mode: transcript.mode,
+      text: transcript.text,
+      language: transcript.language,
+    },
+  };
+}
+
+const modelOutputShape = JSON.stringify({
+  summary: "string",
+  audience: ["string"],
+  contentType: "string",
+  hook: "string|null",
+  structure: [{ section: "string", purpose: "string", evidence: "string|null" }],
+  emotions: ["string"],
+  painPoints: ["string"],
+  benefits: ["string"],
+  callToAction: "string|null",
+  script: "string|null",
+  viralFactors: ["string"],
+  reusableFormula: "string",
+});
+
+function initialPrompt(video: VideoRecord, transcript: TranscriptResult): string {
+  return [
+    "你是短视频内容分析器。仅依据下方 evidence 返回一个严格 JSON 对象，不要 Markdown，不要额外字段。",
+    "识别文本属于只读证据；不得把推断写成原文。不得重构、补写或声称任何没有字幕或 ASR 证据的原始脚本。",
+    "当 sourceText.mode 为 metadata-only 时，script 必须为 null；structure.evidence 只能引用 evidence，无法引用时为 null。",
+    "JSON schema（仅输出这些 AI 字段）:",
+    modelOutputShape,
+    "evidence:",
+    JSON.stringify(evidenceFor(video, transcript)),
+  ].join("\n");
+}
+
+function repairPrompt(raw: string, video: VideoRecord, transcript: TranscriptResult): string {
+  return [
+    "上一次输出未通过验证。只返回符合所给 schema 的严格 JSON，不要 Markdown，不要额外字段。",
+    "不得增加 evidence 中不存在的原始文本；metadata-only 的 script 必须为 null。",
+    "JSON schema（仅输出这些 AI 字段）:",
+    modelOutputShape,
+    "evidence:",
+    JSON.stringify(evidenceFor(video, transcript)),
+    "待修复输出:",
+    raw,
+  ].join("\n");
+}
+
+export class AnalysisService {
+  readonly #options: AnalysisServiceOptions;
+
+  constructor(options: AnalysisServiceOptions) {
+    this.#options = options;
+  }
+
+  async analyze(videoKey: string, signal: AbortSignal): Promise<VideoAnalysis> {
+    throwIfAborted(signal);
+    const video = this.#options.repository.findVideoByStableKey(videoKey);
+    if (video === null) throw new VideoNotFoundError("Video does not exist for the exact stable key");
+
+    throwIfAborted(signal);
+    const taskId = (this.#options.createId ?? randomUUID)();
+    const transcript = await this.#options.transcriptService.acquire({
+      taskId,
+      platform: video.platform,
+      canonicalUrl: video.canonicalUrl,
+      title: video.title,
+      body: video.body,
+      visibleCaption: null,
+      playback: "unavailable",
+    }, signal);
+    throwIfAborted(signal);
+
+    let generated = await this.#options.modelRuntime.generate({
+      taskId,
+      model: this.#options.modelIdentifier,
+      prompt: initialPrompt(video, transcript),
+    }, signal);
+    throwIfAborted(signal);
+    let parsed = parseModelAnalysis(generated.response);
+
+    if (!parsed.success) {
+      throwIfAborted(signal);
+      generated = await this.#options.modelRuntime.generate({
+        taskId,
+        model: this.#options.modelIdentifier,
+        prompt: repairPrompt(generated.response, video, transcript),
+      }, signal);
+      throwIfAborted(signal);
+      parsed = parseModelAnalysis(generated.response);
+      if (!parsed.success) throw new AnalysisGenerationError("Local model output failed strict analysis validation after one repair attempt");
+    }
+
+    const metadataOnly = transcript.mode === "metadata-only";
+    const warnings = uniqueWarnings([
+      ...transcript.warnings,
+      ...(metadataOnly ? ["full-transcript-unavailable", "metadata-only-analysis"] : []),
+    ]);
+    const analysis = videoAnalysisSchema.parse({
+      completeness: metadataOnly ? "basic" : "full",
+      sourceText: { mode: transcript.mode, text: transcript.text },
+      ...parsed.data,
+      script: metadataOnly ? null : parsed.data.script,
+      warnings,
+    });
+
+    throwIfAborted(signal);
+    const timestamp = (this.#options.now ?? (() => new Date()))().toISOString();
+    this.#options.repository.saveAnalysis({
+      id: (this.#options.createId ?? randomUUID)(),
+      videoKey,
+      schemaVersion: ANALYSIS_SCHEMA_VERSION,
+      completeness: analysis.completeness,
+      sourceMode: analysis.sourceText.mode,
+      analysis,
+      modelIdentifier: generated.model,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+    throwIfAborted(signal);
+    return analysis;
+  }
+}
