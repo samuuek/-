@@ -7,13 +7,18 @@ const request = {
   searchJobId: "00000000-0000-4000-8000-000000000001",
   selectedVideoKeys: ["douyin:video-001"],
 };
+const saveRequest = {
+  ...request,
+  snapshotToken: "00000000-0000-4000-8000-000000000010",
+};
 
 function harness(trusted = true) {
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
   const service = {
-    preview: vi.fn(async () => ({ scope: request.scope, counts: { results: 1, analyses: 0, trendingTopics: 0, trendingVideos: 0 }, sheets: ["搜索结果", "视频拆解", "搜索条件", "热门话题", "热门视频"] as ["搜索结果", "视频拆解", "搜索条件", "热门话题", "热门视频"], canSave: true })),
+    preview: vi.fn(async () => ({ scope: request.scope, counts: { results: 1, analyses: 0, trendingTopics: 0, trendingVideos: 0 }, sheets: ["搜索结果", "视频拆解", "搜索条件", "热门话题", "热门视频"] as ["搜索结果", "视频拆解", "搜索条件", "热门话题", "热门视频"], canSave: true, snapshotToken: saveRequest.snapshotToken })),
     save: vi.fn(async () => ({ status: "saved" as const, path: "C:\\Exports\\result.xlsx", recordCount: 1 })),
     listHistory: vi.fn(() => []),
+    clearSnapshots: vi.fn(),
   };
   const lifecycle = registerExportIpc({
     ipcMain: { handle: (channel, handler) => { handlers.set(channel, handler as (...args: unknown[]) => unknown); } },
@@ -29,10 +34,10 @@ describe("registerExportIpc", () => {
     const { invoke, service } = harness();
 
     await expect(invoke(EXPORT_CHANNELS.preview, request)).resolves.toMatchObject({ canSave: true });
-    await expect(invoke(EXPORT_CHANNELS.save, request)).resolves.toEqual({ status: "saved", path: "C:\\Exports\\result.xlsx", recordCount: 1 });
+    await expect(invoke(EXPORT_CHANNELS.save, saveRequest)).resolves.toEqual({ status: "saved", path: "C:\\Exports\\result.xlsx", recordCount: 1 });
     expect(invoke(EXPORT_CHANNELS.history)).toEqual([]);
     expect(service.preview).toHaveBeenCalledWith(request);
-    expect(service.save).toHaveBeenCalledWith(request);
+    expect(service.save).toHaveBeenCalledWith(saveRequest);
   });
 
   it("checks sender trust before parsing and rejects unknown, duplicate, or inconsistent fields", () => {
@@ -45,6 +50,10 @@ describe("registerExportIpc", () => {
     expect(() => invoke(EXPORT_CHANNELS.preview, { ...request, selectedVideoKeys: ["douyin:video-001", "douyin:video-001"] })).toThrow();
     expect(() => invoke(EXPORT_CHANNELS.preview, { ...request, selectedVideoKeys: ["unsafe"] })).toThrow();
     expect(() => invoke(EXPORT_CHANNELS.preview, { scope: "current-filter", selectedVideoKeys: ["douyin:video-001"] })).toThrow();
+    expect(() => invoke(EXPORT_CHANNELS.save, request)).toThrow();
+    expect(() => invoke(EXPORT_CHANNELS.save, { ...saveRequest, snapshotToken: "not-a-token" })).toThrow();
+    expect(() => invoke(EXPORT_CHANNELS.save, { ...saveRequest, path: "C:\\forged.xlsx" })).toThrow();
+    expect(() => invoke(EXPORT_CHANNELS.save, { ...saveRequest, results: [{ id: "forged" }] })).toThrow();
     expect(() => invoke(EXPORT_CHANNELS.history, undefined)).toThrow();
   });
 
@@ -60,12 +69,13 @@ describe("registerExportIpc", () => {
     const { service, lifecycle, invoke } = harness();
     let resolveSave!: () => void;
     service.save.mockImplementation(() => new Promise((resolve) => { resolveSave = () => resolve({ status: "saved", path: "C:\\result.xlsx", recordCount: 1 }); }));
-    const saving = invoke(EXPORT_CHANNELS.save, request);
+    const saving = invoke(EXPORT_CHANNELS.save, saveRequest);
     const shuttingDown = lifecycle.shutdown();
     await Promise.resolve();
     await expect(invoke(EXPORT_CHANNELS.preview, request)).rejects.toThrow("shutting down");
     resolveSave();
     await expect(saving).resolves.toMatchObject({ status: "saved" });
     await expect(shuttingDown).resolves.toBeUndefined();
+    expect(service.clearSnapshots).toHaveBeenCalledOnce();
   });
 });

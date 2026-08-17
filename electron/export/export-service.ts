@@ -10,6 +10,10 @@ export interface ExportSelection {
   selectedVideoKeys: string[];
 }
 
+export interface ExportSaveRequest extends ExportSelection {
+  snapshotToken: string;
+}
+
 export interface ExportCounts {
   results: number;
   analyses: number;
@@ -22,6 +26,7 @@ export interface ExportPreview {
   counts: ExportCounts;
   sheets: ["搜索结果", "视频拆解", "搜索条件", "热门话题", "热门视频"];
   canSave: boolean;
+  snapshotToken: string;
 }
 
 export interface ExportHistoryEntry {
@@ -35,9 +40,16 @@ export interface ExportHistoryEntry {
 
 export type ExportResult =
   | { status: "saved"; path: string; recordCount: number }
+  | { status: "saved-with-warning"; path: string; recordCount: number; warning: "history-unavailable" }
   | { status: "cancelled"; path: null; recordCount: 0 };
 
-export type ExportSaveErrorCode = "file-in-use" | "export-write-failed" | "empty-selection";
+export type ExportSaveErrorCode =
+  | "file-in-use"
+  | "export-write-failed"
+  | "empty-selection"
+  | "snapshot-not-found"
+  | "snapshot-expired"
+  | "snapshot-mismatch";
 
 export class ExportSaveError extends Error {
   override readonly name = "ExportSaveError";
@@ -55,11 +67,21 @@ interface ExportServiceOptions {
   historyStore: ExportHistoryStore;
   now?: () => Date;
   createId?: () => string;
+  createSnapshotToken?: () => string;
+  snapshotTtlMs?: number;
   serializeWorkbook?: (input: ExportInput, destination: string) => Promise<void>;
   rename?: (source: string, destination: string) => Promise<void>;
 }
 
+interface ExportSnapshot {
+  selection: ExportSelection;
+  input: ExportInput;
+  generatedAt: string;
+  expiresAt: number;
+}
+
 const SHEETS = ["搜索结果", "视频拆解", "搜索条件", "热门话题", "热门视频"] as const;
+const DEFAULT_SNAPSHOT_TTL_MS = 5 * 60 * 1_000;
 
 function two(value: number): string { return String(value).padStart(2, "0"); }
 
@@ -81,27 +103,63 @@ function isFileInUse(error: unknown): boolean {
   return code === "EACCES" || code === "EPERM" || code === "EBUSY";
 }
 
+function copySelection(selection: ExportSelection): ExportSelection {
+  return {
+    scope: selection.scope,
+    ...(selection.searchJobId === undefined ? {} : { searchJobId: selection.searchJobId }),
+    selectedVideoKeys: [...selection.selectedVideoKeys],
+  };
+}
+
+function sameSelection(left: ExportSelection, right: ExportSelection): boolean {
+  if (left.scope !== right.scope || left.searchJobId !== right.searchJobId) return false;
+  if (left.selectedVideoKeys.length !== right.selectedVideoKeys.length) return false;
+  const leftKeys = [...left.selectedVideoKeys].sort();
+  const rightKeys = [...right.selectedVideoKeys].sort();
+  return leftKeys.every((key, index) => key === rightKeys[index]);
+}
+
 export class ExportService {
   readonly #options: ExportServiceOptions;
+  readonly #snapshots = new Map<string, ExportSnapshot>();
 
   constructor(options: ExportServiceOptions) { this.#options = options; }
 
   async preview(selection: ExportSelection): Promise<ExportPreview> {
-    const input = await this.#options.loadInput(selection, (this.#options.now ?? (() => new Date()))().toISOString());
+    const now = (this.#options.now ?? (() => new Date()))();
+    this.#pruneExpiredSnapshots(now.getTime());
+    const generatedAt = now.toISOString();
+    const input = structuredClone(await this.#options.loadInput(selection, generatedAt));
     const summary = counts(input);
+    const snapshotToken = (this.#options.createSnapshotToken ?? randomUUID)();
+    this.#snapshots.set(snapshotToken, {
+      selection: copySelection(selection),
+      input,
+      generatedAt,
+      expiresAt: now.getTime() + (this.#options.snapshotTtlMs ?? DEFAULT_SNAPSHOT_TTL_MS),
+    });
     return {
       scope: selection.scope,
       counts: summary,
       sheets: [...SHEETS],
       canSave: selection.scope === "current-filter" ? summary.results > 0 : selection.selectedVideoKeys.length > 0 && summary.results > 0,
+      snapshotToken,
     };
   }
 
-  async save(selection: ExportSelection): Promise<ExportResult> {
+  async save(selection: ExportSaveRequest): Promise<ExportResult> {
+    const now = (this.#options.now ?? (() => new Date()))();
+    const snapshot = this.#snapshots.get(selection.snapshotToken);
+    if (snapshot === undefined) throw new ExportSaveError("snapshot-not-found");
+    if (snapshot.expiresAt < now.getTime()) {
+      this.#snapshots.delete(selection.snapshotToken);
+      throw new ExportSaveError("snapshot-expired");
+    }
+    if (!sameSelection(snapshot.selection, selection)) throw new ExportSaveError("snapshot-mismatch");
+    this.#snapshots.delete(selection.snapshotToken);
     if (selection.scope === "selected-only" && selection.selectedVideoKeys.length === 0) {
       throw new ExportSaveError("empty-selection");
     }
-    const now = (this.#options.now ?? (() => new Date()))();
     const selected = await this.#options.showSaveDialog(generatedExportFilename(now));
     if (selected.canceled || selected.filePath === undefined) {
       return { status: "cancelled", path: null, recordCount: 0 };
@@ -110,8 +168,8 @@ export class ExportService {
       ? selected.filePath
       : `${selected.filePath}.xlsx`;
     let finalDestination = destination;
-    const generatedAt = now.toISOString();
-    const input = await this.#options.loadInput(selection, generatedAt);
+    const generatedAt = snapshot.generatedAt;
+    const input = snapshot.input;
     if (input.results.length === 0) throw new ExportSaveError("empty-selection");
     const id = (this.#options.createId ?? randomUUID)();
     const partial = `${destination}.${id}.partial`;
@@ -140,16 +198,28 @@ export class ExportService {
       throw new ExportSaveError("export-write-failed");
     }
     const summary = counts(input);
-    this.#options.historyStore.add({
-      id,
-      path: finalDestination,
-      scope: selection.scope,
-      counts: summary,
-      recordCount: summary.results,
-      generatedAt,
-    });
+    try {
+      this.#options.historyStore.add({
+        id,
+        path: finalDestination,
+        scope: selection.scope,
+        counts: summary,
+        recordCount: summary.results,
+        generatedAt,
+      });
+    } catch {
+      return { status: "saved-with-warning", path: finalDestination, recordCount: summary.results, warning: "history-unavailable" };
+    }
     return { status: "saved", path: finalDestination, recordCount: summary.results };
   }
 
   listHistory(): ExportHistoryEntry[] { return this.#options.historyStore.list(); }
+
+  clearSnapshots(): void { this.#snapshots.clear(); }
+
+  #pruneExpiredSnapshots(now: number): void {
+    for (const [token, snapshot] of this.#snapshots) {
+      if (snapshot.expiresAt < now) this.#snapshots.delete(token);
+    }
+  }
 }

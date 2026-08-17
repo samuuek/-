@@ -10,7 +10,7 @@ import type { Platform } from "../domain/video";
 import type { TrendingRequest } from "../domain/trending";
 import type { TrendingProgress, TrendingSnapshot } from "../services/trending-service";
 import type { StoredVideoAnalysis } from "../../electron/db/video-repository";
-import type { ExportHistoryEntry, ExportPreview, ExportResult, ExportSelection } from "../../electron/export/export-service";
+import type { ExportHistoryEntry, ExportPreview, ExportResult, ExportSaveRequest, ExportSelection } from "../../electron/export/export-service";
 
 export type AccountStatus = "logged-out" | "authenticated" | "expired" | "verification-required";
 export type PlatformAccountStatuses = Record<Platform, AccountStatus>;
@@ -104,7 +104,7 @@ export interface RadarApi {
   };
   export?: {
     preview(request: ExportSelection): Promise<ExportPreview>;
-    save(request: ExportSelection): Promise<ExportResult>;
+    save(request: ExportSaveRequest): Promise<ExportResult>;
     listHistory(): Promise<ExportHistoryEntry[]>;
   };
 }

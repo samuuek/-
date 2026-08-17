@@ -78,14 +78,15 @@ describe("preload trending bridge", () => {
   it("exposes only the three typed export invoke channels", async () => {
     const api = exposeInMainWorld.mock.calls[0][1];
     const request = { scope: "selected-only", searchJobId: "00000000-0000-4000-8000-000000000001", selectedVideoKeys: ["douyin:work-001"] };
+    const saveRequest = { ...request, snapshotToken: "00000000-0000-4000-8000-000000000010" };
 
     await api.export.preview(request);
-    await api.export.save(request);
+    await api.export.save(saveRequest);
     await api.export.listHistory();
 
     expect(invoke.mock.calls).toEqual([
       ["radar:export:preview", request],
-      ["radar:export:save", request],
+      ["radar:export:save", saveRequest],
       ["radar:export:history"],
     ]);
   });

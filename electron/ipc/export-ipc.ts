@@ -10,22 +10,28 @@ export const EXPORT_CHANNELS = {
 } as const;
 
 const stableVideoKeySchema = z.string().min(3).max(2_200).refine((value) => /^(douyin|xiaohongshu):[^\s]+$/.test(value));
-const selectionSchema = z.object({
+const selectionShape = {
   scope: z.enum(["current-filter", "selected-only"]),
   searchJobId: z.string().uuid().optional(),
   selectedVideoKeys: z.array(stableVideoKeySchema).max(400),
-}).strict().superRefine((selection, context) => {
+};
+function refineSelection(selection: { scope: "current-filter" | "selected-only"; selectedVideoKeys: string[] }, context: z.RefinementCtx): void {
   if (new Set(selection.selectedVideoKeys).size !== selection.selectedVideoKeys.length) {
     context.addIssue({ code: "custom", path: ["selectedVideoKeys"], message: "Selected video keys must be unique" });
   }
   if (selection.scope === "current-filter" && selection.selectedVideoKeys.length !== 0) {
     context.addIssue({ code: "custom", path: ["selectedVideoKeys"], message: "Current-filter export cannot carry selected keys" });
   }
-});
+}
+const selectionSchema = z.object(selectionShape).strict().superRefine(refineSelection);
+const saveRequestSchema = z.object({
+  ...selectionShape,
+  snapshotToken: z.string().uuid(),
+}).strict().superRefine(refineSelection);
 
 interface Options {
   ipcMain: Pick<IpcMain, "handle">;
-  service: Pick<ExportService, "preview" | "save" | "listHistory">;
+  service: Pick<ExportService, "preview" | "save" | "listHistory" | "clearSnapshots">;
   isTrustedSender(event: IpcMainInvokeEvent): boolean;
 }
 
@@ -50,11 +56,11 @@ export function registerExportIpc({ ipcMain, service, isTrustedSender }: Options
     trusted(event); const selection = selectionSchema.parse(one(values)); return track(() => service.preview(selection));
   });
   ipcMain.handle(EXPORT_CHANNELS.save, (event, ...values: unknown[]) => {
-    trusted(event); const selection = selectionSchema.parse(one(values)); return track(() => service.save(selection));
+    trusted(event); const selection = saveRequestSchema.parse(one(values)); return track(() => service.save(selection));
   });
   ipcMain.handle(EXPORT_CHANNELS.history, (event, ...values: unknown[]) => {
     trusted(event); none(values); if (shuttingDown) throw new Error("Export is shutting down"); return service.listHistory();
   });
   const waitForIdle = async () => { await Promise.allSettled([...active]); };
-  return { waitForIdle, shutdown: async () => { shuttingDown = true; await waitForIdle(); } };
+  return { waitForIdle, shutdown: async () => { shuttingDown = true; service.clearSnapshots(); await waitForIdle(); } };
 }
