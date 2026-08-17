@@ -58,19 +58,29 @@ export function collectAnalysisPageInspection(
     }
     return null;
   };
-  const selectors = input.platform === "douyin"
-    ? {
-        caption: ["[data-e2e=video-desc]", "[data-testid=video-caption]"],
+  const runtimePlatform = (input as { platform?: unknown } | null | undefined)?.platform;
+  let selectors: { caption: string[]; body: string[] } | null = null;
+  switch (runtimePlatform) {
+    case "douyin":
+      selectors = {
+        caption: ["[data-e2e=video-desc]"],
         body: [".video-info-detail"],
-      }
-    : {
+      };
+      break;
+    case "xiaohongshu":
+      selectors = {
         caption: ["[data-testid=video-caption]"],
         body: ["[data-testid=note-content]", ".note-content", ".note-text"],
       };
+      break;
+    default:
+      selectors = null;
+      break;
+  }
   const evidence = {
-    caption: firstText(selectors.caption),
-    body: firstText(selectors.body),
-    hasVisibleVideo: [...root.querySelectorAll("video")].some(visible),
+    caption: selectors === null ? null : firstText(selectors.caption),
+    body: selectors === null ? null : firstText(selectors.body),
+    hasVisibleVideo: selectors !== null && [...root.querySelectorAll("video")].some(visible),
   };
   const hasSkeleton = [...root.querySelectorAll("[aria-busy=true],.skeleton,[class*=skeleton],[class*=loading]")].some(visible);
   return { url, title, text: root.body?.textContent ?? "", evidence, hasSkeleton };

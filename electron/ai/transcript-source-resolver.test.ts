@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { collectVisiblePageEvidence, TranscriptSourceResolverImpl } from "./transcript-source-resolver";
+import {
+  collectAnalysisPageInspection,
+  collectVisiblePageEvidence,
+  TranscriptSourceResolverImpl,
+} from "./transcript-source-resolver";
 import { qualifyingVideo } from "../../tests/fixtures/videos";
 
 const xiaohongshuVideo = {
@@ -88,6 +92,25 @@ describe("collectVisiblePageEvidence", () => {
     document.body.innerHTML = `<section class="note-content">小红书公开视频详情正文，包含完整可见内容。</section>`;
     visible(document.querySelector("section")!);
     expect(collectVisiblePageEvidence(document, "xiaohongshu").body).toBe("小红书公开视频详情正文，包含完整可见内容。");
+  });
+
+  it.each([
+    ["missing", {}],
+    ["unknown", { platform: null }],
+    ["future", { platform: "kuaishou" }],
+  ])("fails closed instead of defaulting to Xiaohongshu for a %s runtime platform", (_name, input) => {
+    document.body.innerHTML = `
+      <div data-testid="video-caption">不应信任的小红书字幕。</div>
+      <section data-testid="note-content">不应信任的小红书正文。</section>
+      <video></video>
+    `;
+    for (const element of document.querySelectorAll("div,section,video")) visible(element);
+
+    expect(collectAnalysisPageInspection(input as never, document, "", "").evidence).toEqual({
+      caption: null,
+      body: null,
+      hasVisibleVideo: false,
+    });
   });
 });
 
@@ -250,6 +273,23 @@ describe("TranscriptSourceResolverImpl", () => {
   ])("fails closed to metadata-only when %s only exposes the other platform body selector", async (_name, video, markup) => {
     document.body.innerHTML = markup;
     visible(document.querySelector("section")!);
+    const { sessionManager } = pageHarness(video.canonicalUrl);
+    const source = await new TranscriptSourceResolverImpl({ sessionManager, hydrationTimeoutMs: 5, hydrationPollMs: 1 })
+      .resolve(video, new AbortController().signal, { allowLocalAudio: false });
+
+    expect(source).toMatchObject({ visibleCaption: null, body: null, playback: "unavailable" });
+    await expect(source.transcriptService.acquire({
+      taskId: crypto.randomUUID(), platform: video.platform, canonicalUrl: video.canonicalUrl,
+      title: video.title, body: source.body, visibleCaption: source.visibleCaption, playback: source.playback,
+    }, new AbortController().signal)).resolves.toMatchObject({ mode: "metadata-only", text: null });
+  });
+
+  it.each([
+    ["Douyin", qualifyingVideo, `<div data-testid="video-caption">跨平台小红书字幕样式。</div>`],
+    ["Xiaohongshu", xiaohongshuVideo, `<div data-e2e="video-desc">跨平台抖音字幕样式。</div>`],
+  ])("fails closed to metadata-only when %s only exposes the other platform caption selector", async (_name, video, markup) => {
+    document.body.innerHTML = markup;
+    visible(document.querySelector("div")!);
     const { sessionManager } = pageHarness(video.canonicalUrl);
     const source = await new TranscriptSourceResolverImpl({ sessionManager, hydrationTimeoutMs: 5, hydrationPollMs: 1 })
       .resolve(video, new AbortController().signal, { allowLocalAudio: false });
