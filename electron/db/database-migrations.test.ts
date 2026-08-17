@@ -80,4 +80,42 @@ describe("ordered database migrations", () => {
     ]);
     reopened.close();
   });
+
+  it("repairs the exact pre-release 001 schema that is missing only search_job_results", () => {
+    const filePath = databasePath("repair-pre-release-migrations");
+    const legacy = new Database(filePath);
+    legacy.exec(readFileSync(join(__dirname, "migrations", "001-initial.sql"), "utf8"));
+    legacy.exec("DROP TABLE search_job_results");
+    legacy.prepare(`
+      INSERT INTO search_jobs (
+        id, query, hashtags_json, filters_json, platforms_json, status,
+        scanned_count, matched_count, created_at, completed_at
+      ) VALUES (?, ?, '[]', '{}', '[\"douyin\"]', 'completed', 3, 1, ?, ?)
+    `).run("00000000-0000-4000-8000-000000000001", "保留的旧搜索", "2026-08-16T00:00:00.000Z", "2026-08-16T00:01:00.000Z");
+    legacy.close();
+
+    const upgraded = openDatabase(filePath);
+    expect(upgraded.prepare("SELECT query, scanned_count, matched_count FROM search_jobs").all()).toEqual([
+      { query: "保留的旧搜索", scanned_count: 3, matched_count: 1 },
+    ]);
+    expect(upgraded.prepare("SELECT version FROM schema_migrations ORDER BY version").all()).toEqual([
+      { version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }, { version: 6 },
+    ]);
+    expect(upgraded.pragma("table_info(search_job_results)")).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "video_id" }),
+      expect.objectContaining({ name: "snapshot_likes" }),
+      expect.objectContaining({ name: "match_type" }),
+    ]));
+    upgraded.close();
+  });
+
+  it("still rejects other partial unversioned schemas", () => {
+    const filePath = databasePath("reject-unknown-partial-migrations");
+    const legacy = new Database(filePath);
+    legacy.exec(readFileSync(join(__dirname, "migrations", "001-initial.sql"), "utf8"));
+    legacy.exec("DROP TABLE exports");
+    legacy.close();
+
+    expect(() => openDatabase(filePath)).toThrow("Cannot baseline a partial unversioned database schema");
+  });
 });

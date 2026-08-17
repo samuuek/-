@@ -8,6 +8,13 @@ interface Migration {
   sql: string;
 }
 
+interface SchemaEntry {
+  type: string;
+  name: string;
+  tbl_name: string;
+  sql: string;
+}
+
 const ACCEPTED_001_TABLES = [
   "platform_accounts",
   "search_jobs",
@@ -19,6 +26,31 @@ const ACCEPTED_001_TABLES = [
   "trending_snapshots",
   "exports",
 ] as const;
+
+const PRE_RELEASE_001_MISSING_TABLE = "search_job_results";
+
+function comparableSchema(database: Database.Database): SchemaEntry[] {
+  return database.prepare(`
+    SELECT type, name, tbl_name, sql
+    FROM sqlite_master
+    WHERE type IN ('table', 'index')
+      AND sql IS NOT NULL
+      AND name NOT LIKE 'sqlite_%'
+      AND name != 'schema_migrations'
+    ORDER BY type, name
+  `).all() as SchemaEntry[];
+}
+
+function isExactPreRelease001Schema(database: Database.Database, initialSql: string): boolean {
+  const reference = new Database(":memory:");
+  try {
+    reference.exec(initialSql);
+    reference.exec(`DROP TABLE ${PRE_RELEASE_001_MISSING_TABLE}`);
+    return JSON.stringify(comparableSchema(database)) === JSON.stringify(comparableSchema(reference));
+  } finally {
+    reference.close();
+  }
+}
 
 function loadMigrations(): Migration[] {
   const directory = join(__dirname, "migrations");
@@ -58,10 +90,21 @@ function applyMigrations(database: Database.Database): void {
 
     if (!hadMigrationLedger) {
       const acceptedTablesPresent = ACCEPTED_001_TABLES.filter((name) => existingTables.has(name));
-      if (acceptedTablesPresent.length > 0 && acceptedTablesPresent.length !== ACCEPTED_001_TABLES.length) {
+      const initialMigration = migrations.find(({ version }) => version === 1);
+      const isExactPreReleaseSchema = initialMigration !== undefined
+        && acceptedTablesPresent.length === ACCEPTED_001_TABLES.length - 1
+        && !existingTables.has(PRE_RELEASE_001_MISSING_TABLE)
+        && isExactPreRelease001Schema(database, initialMigration.sql);
+      if (isExactPreReleaseSchema) {
+        database.exec(initialMigration.sql);
+        database.prepare(`
+          INSERT INTO schema_migrations (version, name, applied_at)
+          VALUES (1, ?, ?)
+        `).run(initialMigration.name, new Date().toISOString());
+      } else if (acceptedTablesPresent.length > 0 && acceptedTablesPresent.length !== ACCEPTED_001_TABLES.length) {
         throw new Error("Cannot baseline a partial unversioned database schema");
       }
-      if (acceptedTablesPresent.length === ACCEPTED_001_TABLES.length) {
+      if (!isExactPreReleaseSchema && acceptedTablesPresent.length === ACCEPTED_001_TABLES.length) {
         database.prepare(`
           INSERT INTO schema_migrations (version, name, applied_at)
           VALUES (1, '001-initial.sql', ?)
