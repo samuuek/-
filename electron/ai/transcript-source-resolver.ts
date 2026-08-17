@@ -34,7 +34,12 @@ function bounded(value: string | null): string | null {
   return normalized === "" ? null : normalized.slice(0, 20_000);
 }
 
-export function collectAnalysisPageInspection(root: Document = document, url: string = location.href, title: string = document.title): AnalysisPageInspection {
+export function collectAnalysisPageInspection(
+  input: { platform: VideoRecord["platform"] },
+  root: Document = document,
+  url: string = location.href,
+  title: string = document.title,
+): AnalysisPageInspection {
   const visible = (element: Element): boolean => {
     const rect = element.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return false;
@@ -53,17 +58,29 @@ export function collectAnalysisPageInspection(root: Document = document, url: st
     }
     return null;
   };
+  const selectors = input.platform === "douyin"
+    ? {
+        caption: ["[data-e2e=video-desc]", "[data-testid=video-caption]"],
+        body: [".video-info-detail"],
+      }
+    : {
+        caption: ["[data-testid=video-caption]"],
+        body: ["[data-testid=note-content]", ".note-content", ".note-text"],
+      };
   const evidence = {
-    caption: firstText(["[data-e2e=video-desc]", "[data-testid=video-caption]", ".video-info-detail", ".note-text"]),
-    body: firstText(["[data-testid=note-content]", ".note-content"]),
+    caption: firstText(selectors.caption),
+    body: firstText(selectors.body),
     hasVisibleVideo: [...root.querySelectorAll("video")].some(visible),
   };
   const hasSkeleton = [...root.querySelectorAll("[aria-busy=true],.skeleton,[class*=skeleton],[class*=loading]")].some(visible);
   return { url, title, text: root.body?.textContent ?? "", evidence, hasSkeleton };
 }
 
-export function collectVisiblePageEvidence(root: Document = document): VisiblePageEvidence {
-  return collectAnalysisPageInspection(root, "", "").evidence;
+export function collectVisiblePageEvidence(
+  root: Document,
+  platform: VideoRecord["platform"],
+): VisiblePageEvidence {
+  return collectAnalysisPageInspection({ platform }, root, "", "").evidence;
 }
 
 function assertSelectedUrl(video: VideoRecord): void {
@@ -132,7 +149,7 @@ export class TranscriptSourceResolverImpl implements TranscriptSourceResolver {
       while (visible === null) {
         abortIfNeeded(signal);
         const inspection = await awaitBounded(
-          page.evaluate(collectAnalysisPageInspection as unknown as (arg: void) => AnalysisPageInspection, undefined),
+          page.evaluate(collectAnalysisPageInspection as unknown as (arg: { platform: VideoRecord["platform"] }) => AnalysisPageInspection, { platform: video.platform }),
           deadline,
           signal,
         ); abortIfNeeded(signal);

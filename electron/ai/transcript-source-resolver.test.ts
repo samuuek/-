@@ -2,6 +2,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { collectVisiblePageEvidence, TranscriptSourceResolverImpl } from "./transcript-source-resolver";
 import { qualifyingVideo } from "../../tests/fixtures/videos";
 
+const xiaohongshuVideo = {
+  ...qualifyingVideo,
+  platform: "xiaohongshu" as const,
+  platformVideoId: "note-001",
+  canonicalUrl: "https://www.xiaohongshu.com/explore/note-001",
+  authorUrl: "https://www.xiaohongshu.com/user/profile/author-001",
+};
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (error: unknown) => void;
@@ -30,8 +38,10 @@ function visible(element: Element, width = 640, height = 360) {
   Object.defineProperty(element, "getBoundingClientRect", { configurable: true, value: () => ({ width, height }) });
 }
 
-function evaluatedPageResult<T>(callback: () => T, url: string): T {
-  const result = callback();
+type InspectionInput = { platform: "douyin" | "xiaohongshu" };
+
+function evaluatedPageResult<T>(callback: (input: InspectionInput) => T, input: InspectionInput, url: string): T {
+  const result = callback(input);
   return typeof result === "object" && result !== null && "evidence" in result
     ? { ...result, url, title: "公开视频" } as T
     : result;
@@ -40,7 +50,7 @@ function evaluatedPageResult<T>(callback: () => T, url: string): T {
 function pageHarness(finalUrl = qualifyingVideo.canonicalUrl) {
   const page = {
     goto: vi.fn(async () => undefined), url: vi.fn(() => finalUrl), title: vi.fn(async () => "公开视频"),
-    evaluate: vi.fn(async (callback: () => unknown) => evaluatedPageResult(callback, page.url())), close: vi.fn(async () => undefined),
+    evaluate: vi.fn(async (callback: (input: InspectionInput) => unknown, input: InspectionInput) => evaluatedPageResult(callback, input, page.url())), close: vi.fn(async () => undefined),
   };
   const context = { close: async () => undefined, openLoginPage: async () => undefined, newPage: async () => page as never };
   return { page, sessionManager: { getContext: vi.fn(async () => context) } };
@@ -49,19 +59,35 @@ function pageHarness(finalUrl = qualifyingVideo.canonicalUrl) {
 afterEach(() => { document.body.innerHTML = ""; });
 
 describe("collectVisiblePageEvidence", () => {
+  it("accepts Douyin body evidence only from the Douyin profile", () => {
+    document.body.innerHTML = `<section class="video-info-detail">抖音公开视频详情正文。</section><section class="note-content">小红书样式评论。</section>`;
+    for (const element of document.querySelectorAll("section")) visible(element);
+
+    expect(collectVisiblePageEvidence(document, "douyin")).toMatchObject({ body: "抖音公开视频详情正文。" });
+    expect(collectVisiblePageEvidence(document, "xiaohongshu")).toMatchObject({ body: "小红书样式评论。" });
+  });
+
+  it("accepts Xiaohongshu body evidence only from the Xiaohongshu profile", () => {
+    document.body.innerHTML = `<section data-testid="note-content">小红书公开视频详情正文。</section><section class="video-info-detail">抖音样式推荐。</section>`;
+    for (const element of document.querySelectorAll("section")) visible(element);
+
+    expect(collectVisiblePageEvidence(document, "xiaohongshu")).toMatchObject({ body: "小红书公开视频详情正文。" });
+    expect(collectVisiblePageEvidence(document, "douyin")).toMatchObject({ body: "抖音样式推荐。" });
+  });
+
   it("ignores hidden/zero-area text and accepts only visible caption, body, and video", () => {
     document.body.innerHTML = `<main style="display:none"><p data-testid="video-caption">HIDDEN SECRET</p></main><section data-testid="note-content">VISIBLE BODY</section><video></video>`;
     const body = document.querySelector("[data-testid=note-content]")!; const video = document.querySelector("video")!;
     visible(body); visible(video);
-    expect(collectVisiblePageEvidence(document)).toEqual({ caption: null, body: "VISIBLE BODY", hasVisibleVideo: true });
+    expect(collectVisiblePageEvidence(document, "xiaohongshu")).toEqual({ caption: null, body: "VISIBLE BODY", hasVisibleVideo: true });
     Object.defineProperty(body, "getBoundingClientRect", { configurable: true, value: () => ({ width: 0, height: 0 }) });
-    expect(collectVisiblePageEvidence(document).body).toBeNull();
+    expect(collectVisiblePageEvidence(document, "xiaohongshu").body).toBeNull();
   });
 
   it("collects Xiaohongshu's visible detail body selector", () => {
     document.body.innerHTML = `<section class="note-content">小红书公开视频详情正文，包含完整可见内容。</section>`;
     visible(document.querySelector("section")!);
-    expect(collectVisiblePageEvidence(document).body).toBe("小红书公开视频详情正文，包含完整可见内容。");
+    expect(collectVisiblePageEvidence(document, "xiaohongshu").body).toBe("小红书公开视频详情正文，包含完整可见内容。");
   });
 });
 
@@ -140,7 +166,7 @@ describe("TranscriptSourceResolverImpl", () => {
   it("bounds a stuck page close on the ordinary resolver path", async () => {
     vi.useFakeTimers();
     try {
-      document.body.innerHTML = `<section data-testid="note-content">页面中可见的公开视频正文。</section>`;
+      document.body.innerHTML = `<section class="video-info-detail">页面中可见的公开视频正文。</section>`;
       visible(document.querySelector("section")!);
       const { page, sessionManager } = pageHarness();
       page.close.mockImplementation(() => new Promise<undefined>(() => undefined));
@@ -185,7 +211,7 @@ describe("TranscriptSourceResolverImpl", () => {
   });
 
   it("uses only visible evidence after an exact official final video route", async () => {
-    document.body.innerHTML = `<div data-e2e="video-desc">可见字幕</div><section data-testid="note-content">可见公开正文</section><video></video>`;
+    document.body.innerHTML = `<div data-e2e="video-desc">可见字幕</div><section class="video-info-detail">可见公开正文</section><video></video>`;
     for (const element of document.querySelectorAll("div,section,video")) visible(element);
     const { page, sessionManager } = pageHarness();
     const resolver = new TranscriptSourceResolverImpl({ sessionManager });
@@ -203,7 +229,7 @@ describe("TranscriptSourceResolverImpl", () => {
     `;
     for (const element of document.querySelectorAll("article,.content,video")) visible(element);
     const { sessionManager } = pageHarness();
-    const source = await new TranscriptSourceResolverImpl({ sessionManager })
+    const source = await new TranscriptSourceResolverImpl({ sessionManager, hydrationTimeoutMs: 5, hydrationPollMs: 1 })
       .resolve(qualifyingVideo, new AbortController().signal, { allowLocalAudio: false });
 
     expect(source).toMatchObject({ visibleCaption: null, body: null });
@@ -215,6 +241,23 @@ describe("TranscriptSourceResolverImpl", () => {
       body: source.body,
       visibleCaption: source.visibleCaption,
       playback: source.playback,
+    }, new AbortController().signal)).resolves.toMatchObject({ mode: "metadata-only", text: null });
+  });
+
+  it.each([
+    ["Douyin", qualifyingVideo, `<section data-testid="note-content">跨平台小红书正文样式。</section>`],
+    ["Xiaohongshu", xiaohongshuVideo, `<section class="video-info-detail">跨平台抖音正文样式。</section>`],
+  ])("fails closed to metadata-only when %s only exposes the other platform body selector", async (_name, video, markup) => {
+    document.body.innerHTML = markup;
+    visible(document.querySelector("section")!);
+    const { sessionManager } = pageHarness(video.canonicalUrl);
+    const source = await new TranscriptSourceResolverImpl({ sessionManager, hydrationTimeoutMs: 5, hydrationPollMs: 1 })
+      .resolve(video, new AbortController().signal, { allowLocalAudio: false });
+
+    expect(source).toMatchObject({ visibleCaption: null, body: null, playback: "unavailable" });
+    await expect(source.transcriptService.acquire({
+      taskId: crypto.randomUUID(), platform: video.platform, canonicalUrl: video.canonicalUrl,
+      title: video.title, body: source.body, visibleCaption: source.visibleCaption, playback: source.playback,
     }, new AbortController().signal)).resolves.toMatchObject({ mode: "metadata-only", text: null });
   });
 
@@ -251,7 +294,7 @@ describe("TranscriptSourceResolverImpl", () => {
       document.body.innerHTML = `<main aria-busy="true">正在加载</main>`; visible(document.querySelector("main")!);
       const { page, sessionManager } = pageHarness();
       setTimeout(() => {
-        document.body.innerHTML = `<section data-testid="note-content">水合完成后的公开视频正文，包含足够的详情内容。</section><video></video>`;
+        document.body.innerHTML = `<section class="video-info-detail">水合完成后的公开视频正文，包含足够的详情内容。</section><video></video>`;
         for (const element of document.querySelectorAll("section,video")) visible(element);
       }, 5);
       const resolution = new TranscriptSourceResolverImpl({ sessionManager, hydrationTimeoutMs: 50, hydrationPollMs: 1 })
@@ -283,9 +326,9 @@ describe("TranscriptSourceResolverImpl", () => {
   });
 
   it("includes slow page inspection inside the hydration deadline", async () => {
-    document.body.innerHTML = `<section data-testid="note-content">超过水合截止时间后才返回的公开视频正文。</section>`; visible(document.querySelector("section")!);
+    document.body.innerHTML = `<section class="video-info-detail">超过水合截止时间后才返回的公开视频正文。</section>`; visible(document.querySelector("section")!);
     const { page, sessionManager } = pageHarness();
-    page.evaluate.mockImplementation(async (callback: () => unknown) => { await new Promise((resolve) => setTimeout(resolve, 10)); return evaluatedPageResult(callback, page.url()); });
+    page.evaluate.mockImplementation(async (callback: (input: InspectionInput) => unknown, input: InspectionInput) => { await new Promise((resolve) => setTimeout(resolve, 10)); return evaluatedPageResult(callback, input, page.url()); });
     const source = await new TranscriptSourceResolverImpl({ sessionManager, hydrationTimeoutMs: 5, hydrationPollMs: 1 })
       .resolve(qualifyingVideo, new AbortController().signal, { allowLocalAudio: false });
     expect(source).toMatchObject({ visibleCaption: null, body: null, playback: "unavailable" });
@@ -305,8 +348,8 @@ describe("TranscriptSourceResolverImpl", () => {
     for (const element of document.querySelectorAll("article,video")) visible(element);
     const { page, sessionManager } = pageHarness(); let currentUrl = qualifyingVideo.canonicalUrl; let evaluations = 0;
     page.url.mockImplementation(() => currentUrl);
-    page.evaluate.mockImplementation(async (callback: () => unknown) => {
-      evaluations += 1; const result = callback();
+    page.evaluate.mockImplementation(async (callback: (input: InspectionInput) => unknown, input: InspectionInput) => {
+      evaluations += 1; const result = callback(input);
       if (evaluations === 1) currentUrl = "https://www.douyin.com/video/other";
       return typeof result === "object" && result !== null && "evidence" in result
         ? { ...result, url: currentUrl, title: "公开视频" }
