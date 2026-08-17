@@ -254,8 +254,8 @@ describe("VideoRepository", () => {
         resumable: true,
       },
       results: [
-        { videoId: matchedId, platform: "douyin", matched: true },
-        { videoId: unmatchedId, platform: "douyin", matched: false },
+        { videoId: matchedId, platform: "douyin", matched: true, stableKey: "id:video-001" },
+        { videoId: unmatchedId, platform: "douyin", matched: false, stableKey: "id:video-002" },
       ],
     });
     expect(new VideoRepository(reopened).findLatestPausedSearchJob()?.id).toBe(job.id);
@@ -327,5 +327,69 @@ describe("VideoRepository", () => {
       diagnostic: "douyin-verification-required",
       resumable: true,
     })).toThrow();
+  });
+
+  it("allows one legal running-to-terminal transition and keeps completed jobs immutable", () => {
+    const database = createRepository();
+    databases.push(database);
+    const job = database.repository.createSearchJob({
+      query: "职场成长",
+      hashtags: [],
+      filters: {
+        platforms: ["douyin"],
+        maxFollowers: null,
+        minLikes: null,
+        minLikeFollowerRatio: null,
+        publishedWithinDays: null,
+        perPlatformLimit: 3,
+      },
+    });
+
+    expect(database.repository.completeSearchJob(job.id, { status: "completed", reason: null })).toBe(true);
+    expect(database.repository.completeSearchJob(job.id, {
+      status: "failed",
+      reason: { code: "platform-error", platform: "douyin" },
+    })).toBe(false);
+
+    expect(database.db.prepare("SELECT status, terminal_reason FROM search_jobs WHERE id = ?").get(job.id))
+      .toEqual({ status: "completed", terminal_reason: null });
+  });
+
+  it("does not overwrite or clear an existing paused checkpoint with a later failure", () => {
+    const database = createRepository();
+    databases.push(database);
+    const job = database.repository.createSearchJob({
+      query: "职场成长",
+      hashtags: [],
+      filters: {
+        platforms: ["douyin"],
+        maxFollowers: null,
+        minLikes: null,
+        minLikeFollowerRatio: null,
+        publishedWithinDays: null,
+        perPlatformLimit: 3,
+      },
+    });
+    const checkpoint = {
+      platform: "douyin" as const,
+      resumeCursor: { platform: "douyin" as const, uniqueScanned: 1, uniqueMatched: 1 },
+      completedPlatforms: [],
+      platformStates: { douyin: "paused" as const, xiaohongshu: "skipped" as const },
+      stopReason: "verification-required" as const,
+      pageUrl: "https://www.douyin.com/search",
+      diagnostic: "douyin-verification-required" as const,
+      resumable: true,
+    };
+    database.repository.completeSearchJob(job.id, {
+      status: "paused",
+      reason: { code: "verification-required", platform: "douyin" },
+    }, checkpoint);
+
+    expect(database.repository.completeSearchJob(job.id, {
+      status: "failed",
+      reason: { code: "platform-error", platform: "douyin" },
+    })).toBe(false);
+
+    expect(database.repository.loadSearchJobForResume(job.id)?.recovery).toEqual(checkpoint);
   });
 });

@@ -2,18 +2,7 @@ import { test, expect, _electron as electron } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-
-type ElectronApplication = Awaited<ReturnType<typeof electron.launch>>;
-
-async function quitElectron(app: ElectronApplication): Promise<void> {
-  const process = app.process();
-  if (process.exitCode !== null) return;
-  const exited = new Promise<void>((resolve) => process.once("exit", () => resolve()));
-  await app.evaluate(({ app: electronApp }) => {
-    setTimeout(() => electronApp.quit(), 0);
-  });
-  await exited;
-}
+import { quitElectronApp } from "./electron-quit";
 
 test("completes the mock acceptance workflow and restores persisted results", async ({}, testInfo) => {
   const userDataPath = testInfo.outputPath("user-data");
@@ -51,7 +40,7 @@ test("completes the mock acceptance workflow and restores persisted results", as
     await page.getByRole("button", { name: "取消搜索" }).click();
     await expect(page.getByRole("status")).toHaveText("搜索已取消，已保留当前结果");
   } finally {
-    await quitElectron(app);
+    await quitElectronApp(app);
   }
 
   const database = new Database(join(userDataPath, "video-inspiration-radar.sqlite"), { readonly: true });
@@ -73,7 +62,7 @@ test("completes the mock acceptance workflow and restores persisted results", as
     await expect(page.getByText(/^找到 (?!0 )\d+ 条$/)).toBeVisible();
     await expect(page.getByRole("article")).toHaveCount(10);
   } finally {
-    await quitElectron(restarted);
+    await quitElectronApp(restarted);
   }
 });
 
@@ -97,7 +86,7 @@ test("pauses and continues the same mock search job without network access", asy
     await expect(page.getByRole("status")).toHaveText("搜索完成：已读取 24 条，找到 24 条");
     await expect(page.getByRole("heading", { name: "抖音搜索需要手动验证" })).not.toBeVisible();
   } finally {
-    await quitElectron(app);
+    await quitElectronApp(app);
   }
 
   const database = new Database(join(userDataPath, "video-inspiration-radar.sqlite"), { readonly: true });

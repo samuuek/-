@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SearchFilters } from "../../domain/video";
@@ -71,10 +71,10 @@ describe("PlatformAccounts", () => {
 
     render(<PlatformAccounts />);
 
-    await waitFor(() => {
-      expect(screen.getByText("小红书 未登录")).toBeVisible();
-      expect(screen.getByText("抖音 已登录")).toBeVisible();
-    });
+    await act(async () => { await Promise.resolve(); });
+
+    expect(screen.getByText("小红书 未登录")).toBeVisible();
+    expect(screen.getByText("抖音 已登录")).toBeVisible();
     expect(screen.getByRole("button", { name: "抖音 重新登录" })).toBeVisible();
     expect(screen.getByRole("button", { name: "抖音 退出登录" })).toBeVisible();
     expect(screen.getByRole("button", { name: "小红书 扫码登录" })).toBeVisible();

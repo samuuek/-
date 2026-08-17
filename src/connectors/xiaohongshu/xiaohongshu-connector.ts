@@ -5,7 +5,7 @@ import {
 } from "../../../electron/browser/browser-policy";
 import type { SessionManager } from "../../../electron/browser/session-manager";
 import type { VideoRecord } from "../../domain/video";
-import type { PlatformConnector, SearchRequest } from "../platform-connector";
+import type { PlatformConnector, PlatformSearchCursor, SearchRequest } from "../platform-connector";
 import {
   awaitConnectorAbortable as awaitAbortable,
   closeConnectorPage,
@@ -37,7 +37,10 @@ const XIAOHONGSHU_CARD_SELECTOR = [
   'div.feeds-container > section.note-item',
 ].join(",");
 
-type SessionManagerDependency = Pick<SessionManager, "getStatus" | "getContext">;
+type SessionManagerDependency = Pick<
+  SessionManager,
+  "getStatus" | "getContext" | "retainRecoveryPage" | "claimRecoveryPage"
+>;
 type BrowserPolicyDependency = Pick<BrowserPolicy, "assertWithinLimit" | "navigateWithRetry" | "waitBeforeNext">;
 
 export interface XiaohongshuConnectorOptions {
@@ -206,13 +209,30 @@ export class XiaohongshuConnector implements PlatformConnector {
     return status === "authenticated" ? "authenticated" : "expired";
   }
 
-  async *search(request: SearchRequest, signal: AbortSignal): AsyncIterable<VideoRecord> {
+  async *search(
+    request: SearchRequest,
+    signal: AbortSignal,
+    cursor?: PlatformSearchCursor,
+  ): AsyncIterable<VideoRecord> {
     throwIfAborted(signal);
     const limit = request.filters.perPlatformLimit;
     if (!Number.isSafeInteger(limit) || limit < 0) {
       throw new RangeError("Xiaohongshu result limit must be a non-negative safe integer");
     }
-    if (limit === 0) return;
+    if (
+      cursor !== undefined
+      && (
+        cursor.platform !== "xiaohongshu"
+        || !Number.isSafeInteger(cursor.uniqueScanned)
+        || !Number.isSafeInteger(cursor.uniqueMatched)
+        || cursor.uniqueScanned < 0
+        || cursor.uniqueMatched < 0
+        || cursor.uniqueMatched > cursor.uniqueScanned
+        || cursor.seenKeys.length !== cursor.uniqueScanned
+      )
+    ) throw new RangeError("Xiaohongshu resume cursor is invalid");
+    const remainingLimit = Math.max(0, limit - (cursor?.uniqueScanned ?? 0));
+    if (remainingLimit === 0) return;
 
     const context = await awaitAbortable(() => this.options.sessionManager.getContext("xiaohongshu"), signal);
     throwIfAborted(signal);
@@ -222,21 +242,27 @@ export class XiaohongshuConnector implements PlatformConnector {
     let page: Page | null = null;
     let searchFailed = false;
     try {
-      page = await openConnectorPage(() => context.newPage!(), signal);
+      const retainedPage = cursor?.platform === "xiaohongshu"
+        ? await awaitAbortable(() => this.options.sessionManager.claimRecoveryPage("xiaohongshu"), signal)
+        : null;
+      page = retainedPage as Page | null;
+      if (page === null) page = await openConnectorPage(() => context.newPage!(), signal);
       throwIfAborted(signal);
-      await this.options.browserPolicy.navigateWithRetry(
-        async () => {
-          await page!.goto(searchUrl(request), { waitUntil: "domcontentloaded" });
-        },
-        signal,
-      );
+      if (retainedPage === null) {
+        await this.options.browserPolicy.navigateWithRetry(
+          async () => {
+            await page!.goto(searchUrl(request), { waitUntil: "domcontentloaded" });
+          },
+          signal,
+        );
+      }
       let initialAssessment = await readPageAssessment(page, signal);
       if (initialAssessment.state === "empty") return;
       if (initialAssessment.state !== "content" && !initialAssessment.transientUnsupported) {
         throw pauseForPageState(initialAssessment.state, page.url());
       }
       const cards = page.locator(XIAOHONGSHU_CARD_SELECTOR);
-      const seen = new Set<string>();
+      const seen = new Set<string>(cursor?.seenKeys ?? []);
       let yielded = 0;
       let pending: XiaohongshuCardCollection = { records: [], sawInvalidCard: false };
       let initialPolls = 0;
@@ -247,7 +273,7 @@ export class XiaohongshuConnector implements PlatformConnector {
           throw pauseForPageState(initialAssessment.state, page.url());
         }
         if (initialAssessment.state === "content") {
-          pending = await this.collectNewRecords(cards, seen, limit, signal);
+          pending = await this.collectNewRecords(cards, seen, remainingLimit, signal);
           sawInvalidInitialCard ||= pending.sawInvalidCard;
           if (pending.records.length > 0) break;
         }
@@ -267,17 +293,17 @@ export class XiaohongshuConnector implements PlatformConnector {
 
       for (const record of pending.records) {
         throwIfAborted(signal);
-        this.options.browserPolicy.assertWithinLimit(yielded, limit);
+        this.options.browserPolicy.assertWithinLimit(yielded, remainingLimit);
         yielded += 1;
         yield record;
       }
 
-      const scrollLimit = maxScrollAdvances(limit);
-      const noProgressLimit = maxNoProgressAdvances(limit);
+      const scrollLimit = maxScrollAdvances(remainingLimit);
+      const noProgressLimit = maxNoProgressAdvances(remainingLimit);
       let scrollAdvances = 0;
       let noProgressAdvances = 0;
 
-      while (yielded < limit && scrollAdvances < scrollLimit) {
+      while (yielded < remainingLimit && scrollAdvances < scrollLimit) {
         await this.options.browserPolicy.waitBeforeNext(signal);
         throwIfAborted(signal);
         await awaitAbortable(
@@ -291,7 +317,7 @@ export class XiaohongshuConnector implements PlatformConnector {
           const nextState = await readPageState(page, signal);
           if (nextState === "empty") return;
           if (nextState !== "content") throw pauseForPageState(nextState, page.url());
-          pending = await this.collectNewRecords(cards, seen, limit - yielded, signal);
+          pending = await this.collectNewRecords(cards, seen, remainingLimit - yielded, signal);
           if (pending.records.length > 0) break;
           if (attempt + 1 < this.postAdvancePollAttempts) {
             await awaitAbortable(() => this.pollForProgress(signal), signal);
@@ -306,13 +332,25 @@ export class XiaohongshuConnector implements PlatformConnector {
         noProgressAdvances = 0;
         for (const record of pending.records) {
           throwIfAborted(signal);
-          this.options.browserPolicy.assertWithinLimit(yielded, limit);
+          this.options.browserPolicy.assertWithinLimit(yielded, remainingLimit);
           yielded += 1;
           yield record;
         }
       }
     } catch (error) {
       searchFailed = true;
+      if (
+        page !== null
+        && error instanceof ConnectorPauseError
+        && (error.reason === "login-expired" || error.reason === "verification-required")
+      ) {
+        try {
+          await this.options.sessionManager.retainRecoveryPage("xiaohongshu", page);
+          page = null;
+        } catch {
+          // The primary typed pause remains authoritative; finally performs bounded cleanup.
+        }
+      }
       throw error;
     } finally {
       try {

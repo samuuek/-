@@ -122,6 +122,8 @@ function harness(
   const sessionManager = {
     getStatus: vi.fn(async (): Promise<AccountStatus> => "authenticated"),
     getContext: vi.fn(async (): Promise<PersistentBrowserContext | null> => context),
+    retainRecoveryPage: vi.fn(async () => undefined),
+    claimRecoveryPage: vi.fn(async () => null as Page | null),
   };
   const connector = new XiaohongshuConnector({
     sessionManager,
@@ -224,6 +226,21 @@ describe("XiaohongshuConnector", () => {
     expect(classifySearchMatch(records[1]!, request)).toEqual({ matchType: "related", matchedTerms: [] });
   });
 
+  it("uses restart cursor keys to skip replayed notes and collect only the remaining limit", async () => {
+    const page = fakePage();
+    const { connector } = harness(page);
+
+    const records = [];
+    for await (const record of connector.search(request, new AbortController().signal, {
+      platform: "xiaohongshu",
+      uniqueScanned: 1,
+      uniqueMatched: 1,
+      seenKeys: ["id:64f1234567890abcdeffedc1"],
+    })) records.push(record);
+
+    expect(records.map((record) => record.platformVideoId)).toEqual(["64f1234567890abcdeffedc3"]);
+  });
+
   it("skips explicit image/text notes and unknown notes without visible video evidence", async () => {
     const [video, image, evidenceVideo] = fixtureCards();
     const text = evidenceVideo!.cloneNode(true) as Element;
@@ -258,14 +275,20 @@ describe("XiaohongshuConnector", () => {
   });
 
   it.each([
-    ["logged-out", { title: "登录", text: "请登录后继续浏览", url: "https://www.xiaohongshu.com/login" }, "login-expired"],
-    ["verification", { title: "安全验证", text: "请完成验证", url: "https://www.xiaohongshu.com/verify" }, "verification-required"],
-    ["unsupported", { title: "页面升级中", text: "当前页面暂不支持", url: "https://www.xiaohongshu.com/unsupported" }, "unsupported-page"],
-  ] as const)("maps a %s page to a typed connector pause", async (_name, pageOptions, reason) => {
-    const { connector, page } = harness(fakePage(pageOptions));
+    ["logged-out", { title: "登录", text: "请登录后继续浏览", url: "https://www.xiaohongshu.com/login" }, "login-expired", true],
+    ["verification", { title: "安全验证", text: "请完成验证", url: "https://www.xiaohongshu.com/verify" }, "verification-required", true],
+    ["unsupported", { title: "页面升级中", text: "当前页面暂不支持", url: "https://www.xiaohongshu.com/unsupported" }, "unsupported-page", false],
+  ] as const)("maps a %s page to a typed connector pause", async (_name, pageOptions, reason, retained) => {
+    const { connector, page, sessionManager } = harness(fakePage(pageOptions));
 
     await expect(collect(connector)).rejects.toMatchObject({ name: "ConnectorPauseError", reason });
-    expect(page.close).toHaveBeenCalledOnce();
+    if (retained) {
+      expect(sessionManager.retainRecoveryPage).toHaveBeenCalledWith("xiaohongshu", page);
+      expect(page.close).not.toHaveBeenCalled();
+    } else {
+      expect(sessionManager.retainRecoveryPage).not.toHaveBeenCalled();
+      expect(page.close).toHaveBeenCalledOnce();
+    }
   });
 
   it("preserves a typed page-state pause when temporary page cleanup also fails", async () => {
@@ -303,7 +326,8 @@ describe("XiaohongshuConnector", () => {
       const closeGate = deferred<undefined>();
       const page = fakePage({ title: "安全验证", text: "请完成验证" });
       page.close.mockImplementationOnce(() => closeGate.promise);
-      const { connector } = harness(page);
+      const { connector, sessionManager } = harness(page);
+      sessionManager.retainRecoveryPage.mockRejectedValueOnce(new Error("recovery owner unavailable"));
       let observedFailure: unknown;
       const completion = collect(connector).then(
         () => undefined,

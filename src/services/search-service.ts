@@ -23,7 +23,7 @@ export interface SearchSummary {
 
 export interface SearchResumeContext {
   startedAt: Date;
-  completedPlatforms: Platform[];
+  recovery: SearchRecoveryCheckpoint;
   existingResults: SearchJobResultState[];
 }
 
@@ -44,6 +44,33 @@ function throwIfAborted(signal: AbortSignal): void {
 
 function hasSearchTerm(request: SearchRequest): boolean {
   return request.query.trim().length > 0 || request.hashtags.some((hashtag) => hashtag.trim().length > 0);
+}
+
+function validateResumeContext(request: SearchRequest, resume: SearchResumeContext): void {
+  const { recovery, existingResults } = resume;
+  if (!recovery.resumable || !request.filters.platforms.includes(recovery.platform)) {
+    throw new Error("Resume platform is not resumable for this request");
+  }
+  if (
+    recovery.resumeCursor.platform !== recovery.platform
+    || recovery.platformStates[recovery.platform] !== "paused"
+  ) {
+    throw new Error("Resume cursor platform state is invalid");
+  }
+  for (const platform of recovery.completedPlatforms) {
+    if (!request.filters.platforms.includes(platform) || recovery.platformStates[platform] !== "completed") {
+      throw new Error("Completed platform state is invalid");
+    }
+  }
+  const currentResults = existingResults.filter((result) => result.platform === recovery.platform);
+  const currentMatched = currentResults.filter((result) => result.matched).length;
+  if (
+    recovery.resumeCursor.uniqueScanned !== currentResults.length
+    || recovery.resumeCursor.uniqueMatched !== currentMatched
+    || recovery.resumeCursor.uniqueScanned > request.filters.perPlatformLimit
+  ) {
+    throw new Error("Resume cursor counts do not match stored results");
+  }
 }
 
 function normalize(value: string): string {
@@ -86,6 +113,7 @@ export class SearchService {
     resume?: SearchResumeContext,
   ): Promise<SearchSummary> {
     if (!hasSearchTerm(request)) throw new Error("A query or hashtag is required");
+    if (resume !== undefined) validateResumeContext(request, resume);
 
     const startedAt = resume?.startedAt ?? this.now();
     const resultState = new Map<number, { platform: Platform; matched: boolean }>(
@@ -96,7 +124,7 @@ export class SearchService {
     );
     let scanned = resultState.size;
     let matched = [...resultState.values()].filter((result) => result.matched).length;
-    const completedPlatforms: Platform[] = [...new Set(resume?.completedPlatforms ?? [])];
+    const completedPlatforms: Platform[] = [...new Set(resume?.recovery.completedPlatforms ?? [])];
     const pausedPlatforms: Platform[] = [];
     const perPlatformScanned: Record<Platform, number> = { douyin: 0, xiaohongshu: 0 };
     const perPlatformMatched: Record<Platform, number> = { douyin: 0, xiaohongshu: 0 };
@@ -104,12 +132,15 @@ export class SearchService {
       perPlatformScanned[result.platform] += 1;
       if (result.matched) perPlatformMatched[result.platform] += 1;
     }
-    const platformStates: SearchRecoveryCheckpoint["platformStates"] = {
-      douyin: request.filters.platforms.includes("douyin") ? "pending" : "skipped",
-      xiaohongshu: request.filters.platforms.includes("xiaohongshu") ? "pending" : "skipped",
-    };
+    const platformStates: SearchRecoveryCheckpoint["platformStates"] = resume === undefined
+      ? {
+          douyin: request.filters.platforms.includes("douyin") ? "pending" : "skipped",
+          xiaohongshu: request.filters.platforms.includes("xiaohongshu") ? "pending" : "skipped",
+        }
+      : { ...resume.recovery.platformStates };
     for (const platform of completedPlatforms) platformStates[platform] = "completed";
-    let currentPlatform = request.filters.platforms.find((platform) => !completedPlatforms.includes(platform))
+    let currentPlatform = resume?.recovery.resumeCursor.platform
+      ?? request.filters.platforms.find((platform) => !completedPlatforms.includes(platform))
       ?? request.filters.platforms[0];
     const emit = (platform: Platform, phase: SearchProgress["phase"], reason?: SearchProgress["reason"]) => {
       onProgress?.({ platform, phase, scanned, matched, ...(reason === undefined ? {} : { reason }) });
@@ -176,7 +207,15 @@ export class SearchService {
         }
 
         emit(connector.platform, "searching");
-        const records = connector.search(request, signal)[Symbol.asyncIterator]();
+        const cursor = resume?.recovery.resumeCursor.platform === connector.platform
+          ? {
+              ...resume.recovery.resumeCursor,
+              seenKeys: resume.existingResults
+                .filter((result) => result.platform === connector.platform)
+                .map((result) => result.stableKey),
+            }
+          : undefined;
+        const records = connector.search(request, signal, cursor)[Symbol.asyncIterator]();
         try {
           while (perPlatformScanned[connector.platform] < request.filters.perPlatformLimit) {
             throwIfAborted(signal);

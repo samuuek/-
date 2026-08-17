@@ -20,16 +20,21 @@ describe("SearchRecoveryNotice", () => {
 
   it("shows a safe verification recovery summary and continue action", async () => {
     const onResume = vi.fn();
+    const onOpenRecovery = vi.fn();
     const user = userEvent.setup();
-    render(<SearchRecoveryNotice recovery={verificationRecovery} running={false} onResume={onResume} />);
+    render(<SearchRecoveryNotice
+      recovery={verificationRecovery}
+      running={false}
+      onResume={onResume}
+      onOpenRecovery={onOpenRecovery}
+    />);
 
     expect(screen.getByRole("heading", { name: "抖音搜索需要手动验证" })).toBeVisible();
     expect(screen.getByText("已保留 4 条符合条件的结果")).toBeVisible();
     expect(screen.getByText("安全诊断：douyin-verification-required")).toBeVisible();
-    expect(screen.getByRole("link", { name: "查看平台页面" })).toHaveAttribute(
-      "href",
-      "https://www.douyin.com/search",
-    );
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "打开验证窗口" }));
+    expect(onOpenRecovery).toHaveBeenCalledOnce();
     await user.click(screen.getByRole("button", { name: "继续" }));
     expect(onResume).toHaveBeenCalledOnce();
   });
@@ -45,11 +50,12 @@ describe("SearchRecoveryNotice", () => {
       }}
       running
       onResume={() => undefined}
+      onOpenRecovery={() => undefined}
     />);
 
     expect(screen.getByRole("heading", { name: "小红书登录已失效" })).toBeVisible();
     expect(screen.getByRole("button", { name: "继续中…" })).toBeDisabled();
-    expect(screen.queryByRole("link", { name: "查看平台页面" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "打开验证窗口" })).toBeEnabled();
   });
 
   it("never offers continue for a non-resumable diagnostic", () => {
@@ -62,6 +68,7 @@ describe("SearchRecoveryNotice", () => {
       }}
       running={false}
       onResume={() => undefined}
+      onOpenRecovery={() => undefined}
     />);
 
     expect(screen.getByRole("heading", { name: "抖音搜索暂不可用" })).toBeVisible();

@@ -54,6 +54,7 @@ export interface SearchJobResultState {
   videoId: number;
   platform: Platform;
   matched: boolean;
+  stableKey: string;
 }
 
 export interface ResumableSearchJob {
@@ -409,23 +410,25 @@ export class VideoRepository {
     `).run(progress.scanned, progress.matched, id);
   }
 
-  completeSearchJob(id: string, outcome: SearchTerminalOutcome, recovery?: unknown): void {
-    this.database.transaction(() => {
-      this.database.prepare(`
+  completeSearchJob(id: string, outcome: SearchTerminalOutcome, recovery?: unknown): boolean {
+    return this.database.transaction(() => {
+      const transition = this.database.prepare(`
         UPDATE search_jobs
         SET status = ?, terminal_reason = ?, completed_at = ?
-        WHERE id = ?
+        WHERE id = ? AND status = 'running'
       `).run(
         outcome.status,
         outcome.reason === null ? null : JSON.stringify(outcome.reason),
         new Date().toISOString(),
         id,
       );
+      if (transition.changes !== 1) return false;
       if (recovery === undefined || recovery === null) {
         this.database.prepare("DELETE FROM search_job_recovery WHERE job_id = ?").run(id);
       } else {
         this.saveSearchJobRecovery(id, recovery);
       }
+      return true;
     })();
   }
 
@@ -518,12 +521,18 @@ export class VideoRepository {
       resumable: row.resumable === 1,
     }) as SearchRecoveryCheckpoint;
     const results = this.database.prepare(`
-      SELECT result.video_id, video.platform, result.matched
+      SELECT result.video_id, video.platform, video.platform_video_id, video.canonical_url, result.matched
       FROM search_job_results AS result
       JOIN videos AS video ON video.id = result.video_id
       WHERE result.job_id = ?
       ORDER BY result.position ASC
-    `).all(id) as Array<{ video_id: number; platform: Platform; matched: number }>;
+    `).all(id) as Array<{
+      video_id: number;
+      platform: Platform;
+      platform_video_id: string | null;
+      canonical_url: string;
+      matched: number;
+    }>;
 
     return {
       id: row.id,
@@ -536,6 +545,9 @@ export class VideoRepository {
         videoId: result.video_id,
         platform: result.platform,
         matched: result.matched === 1,
+        stableKey: result.platform_video_id === null
+          ? `url:${result.canonical_url}`
+          : `id:${result.platform_video_id}`,
       })),
     };
   }

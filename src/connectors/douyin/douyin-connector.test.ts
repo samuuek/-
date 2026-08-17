@@ -113,6 +113,8 @@ function harness(
   const sessionManager = {
     getStatus: vi.fn(async (): Promise<AccountStatus> => "authenticated"),
     getContext: vi.fn(async (): Promise<PersistentBrowserContext | null> => context),
+    retainRecoveryPage: vi.fn(async () => undefined),
+    claimRecoveryPage: vi.fn(async () => null as Page | null),
   };
   const connector = new DouyinConnector({
     sessionManager,
@@ -197,23 +199,66 @@ describe("DouyinConnector", () => {
   });
 
   it.each([
-    ["logged-out", { title: "登录", text: "请登录后继续浏览", url: "https://www.douyin.com/login" }, "login-expired"],
-    ["verification", { title: "安全验证", text: "请完成验证", url: "https://www.douyin.com/verify" }, "verification-required"],
-    ["unsupported", { title: "页面升级中", text: "当前页面暂不支持", url: "https://www.douyin.com/unsupported" }, "unsupported-page"],
-  ] as const)("maps a %s page to a typed connector pause", async (_name, pageOptions, reason) => {
-    const { connector, page } = harness(fakePage(pageOptions));
+    ["logged-out", { title: "登录", text: "请登录后继续浏览", url: "https://www.douyin.com/login" }, "login-expired", true],
+    ["verification", { title: "安全验证", text: "请完成验证", url: "https://www.douyin.com/verify" }, "verification-required", true],
+    ["unsupported", { title: "页面升级中", text: "当前页面暂不支持", url: "https://www.douyin.com/unsupported" }, "unsupported-page", false],
+  ] as const)("maps a %s page to a typed connector pause", async (_name, pageOptions, reason, retained) => {
+    const { connector, page, sessionManager } = harness(fakePage(pageOptions));
 
     await expect(collect(connector)).rejects.toMatchObject({
       name: "ConnectorPauseError",
       reason,
     });
+    if (retained) {
+      expect(sessionManager.retainRecoveryPage).toHaveBeenCalledWith("douyin", page);
+      expect(page.close).not.toHaveBeenCalled();
+    } else {
+      expect(sessionManager.retainRecoveryPage).not.toHaveBeenCalled();
+      expect(page.close).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("claims the retained live search page on resume and does not navigate it again", async () => {
+    const page = fakePage();
+    const { connector, context, sessionManager } = harness(page);
+    sessionManager.claimRecoveryPage.mockResolvedValueOnce(page as unknown as Page);
+
+    const records = [];
+    for await (const record of connector.search(request, new AbortController().signal, {
+      platform: "douyin",
+      uniqueScanned: 0,
+      uniqueMatched: 0,
+      seenKeys: [],
+    })) records.push(record);
+
+    expect(records).toHaveLength(2);
+    expect(sessionManager.claimRecoveryPage).toHaveBeenCalledWith("douyin");
+    expect(context.newPage).not.toHaveBeenCalled();
+    expect(page.goto).not.toHaveBeenCalled();
     expect(page.close).toHaveBeenCalledOnce();
   });
 
-  it("preserves a typed page-state pause when temporary page cleanup also fails", async () => {
+  it("uses restart cursor keys to skip replayed records and collect only the remaining limit", async () => {
+    const cards = fixtureCards();
+    const page = fakePage({ cards: [cards[0]!, cards[1]!] });
+    const { connector } = harness(page);
+
+    const records = [];
+    for await (const record of connector.search(request, new AbortController().signal, {
+      platform: "douyin",
+      uniqueScanned: 1,
+      uniqueMatched: 1,
+      seenKeys: ["id:7345678901234567890"],
+    })) records.push(record);
+
+    expect(records.map((record) => record.platformVideoId)).toEqual(["7345678901234567891"]);
+  });
+
+  it("preserves a typed page-state pause when retention and fallback cleanup both fail", async () => {
     const page = fakePage({ title: "安全验证", text: "请完成验证" });
     page.close.mockRejectedValueOnce(new Error("temporary page close failed"));
-    const { connector } = harness(page);
+    const { connector, sessionManager } = harness(page);
+    sessionManager.retainRecoveryPage.mockRejectedValueOnce(new Error("recovery owner unavailable"));
 
     await expect(collect(connector)).rejects.toMatchObject({
       name: "ConnectorPauseError",
@@ -246,7 +291,8 @@ describe("DouyinConnector", () => {
       const closeGate = deferred<undefined>();
       const page = fakePage({ title: "安全验证", text: "请完成验证" });
       page.close.mockImplementationOnce(() => closeGate.promise);
-      const { connector } = harness(page);
+      const { connector, sessionManager } = harness(page);
+      sessionManager.retainRecoveryPage.mockRejectedValueOnce(new Error("recovery owner unavailable"));
       let observedFailure: unknown;
       const completion = collect(connector).then(
         () => undefined,

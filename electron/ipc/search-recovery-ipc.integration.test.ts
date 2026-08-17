@@ -7,6 +7,7 @@ import { VideoRepository } from "../db/video-repository";
 import { SearchService } from "../../src/services/search-service";
 import { qualifyingVideo } from "../../tests/fixtures/videos";
 import type { PlatformConnector, SearchRequest } from "../../src/connectors/platform-connector";
+import type { Platform } from "../../src/domain/video";
 import { registerSearchIpc, SEARCH_CHANNELS } from "./search-ipc";
 
 type Handler = (event: IpcEvent, payload?: unknown) => unknown;
@@ -57,7 +58,11 @@ function seedPausedJob(repository: VideoRepository) {
   return job;
 }
 
-function handlersFor(repository: VideoRepository, connectors: PlatformConnector[]) {
+function handlersFor(
+  repository: VideoRepository,
+  connectors: PlatformConnector[],
+  focusRecoveryPage: (platform: Platform) => Promise<"focused" | "opened-login"> = async () => "opened-login",
+) {
   const handlers = new Map<string, Handler>();
   registerSearchIpc({
     ipcMain: {
@@ -67,6 +72,7 @@ function handlersFor(repository: VideoRepository, connectors: PlatformConnector[
     },
     searchService: new SearchService(connectors, repository),
     repository,
+    sessionManager: { focusRecoveryPage },
     isTrustedSender: () => true,
   });
   return handlers;
@@ -196,6 +202,29 @@ describe("search recovery IPC", () => {
     await done;
     expect(terminalEvents).toHaveLength(1);
     expect(repository.findLatestPausedSearchJob()?.id).toBe(job.id);
+  });
+
+  it("opens the managed recovery window for the stored platform without exposing a URL", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "radar-open-recovery-ipc-"));
+    const database = openDatabase(join(directory, "radar.sqlite"));
+    cleanups.push(() => {
+      database.close();
+      rmSync(directory, { recursive: true, force: true });
+    });
+    const repository = new VideoRepository(database);
+    const job = seedPausedJob(repository);
+    const focused: string[] = [];
+    const handlers = handlersFor(repository, [], async (platform) => {
+      focused.push(platform);
+      return "focused" as const;
+    });
+    const event: IpcEvent = { sender: { send() {} } };
+
+    const result = await handlers.get(SEARCH_CHANNELS.openRecoveryWindow)?.(event, job.id);
+
+    expect(result).toEqual({ status: "focused" });
+    expect(focused).toEqual(["douyin"]);
+    expect(JSON.stringify(result)).not.toContain("https://");
   });
 
   it("returns not-resumable for a failed diagnostic checkpoint", () => {

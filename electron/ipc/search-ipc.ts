@@ -8,10 +8,12 @@ import type {
 } from "../../src/connectors/platform-connector";
 import type { SearchService } from "../../src/services/search-service";
 import type { SearchResumeContext } from "../../src/services/search-service";
+import type { SessionManager } from "../browser/session-manager";
 
 export const SEARCH_CHANNELS = {
   start: "radar:search:start",
   resume: "radar:search:resume",
+  openRecoveryWindow: "radar:search:open-recovery-window",
   cancel: "radar:search:cancel",
   latestRecovery: "radar:search:latest-recovery",
   listResults: "radar:search:list-results",
@@ -37,6 +39,7 @@ const searchRequestSchema = z.object({
 );
 const cancelRequestSchema = z.string().uuid();
 const resumeRequestSchema = z.string().uuid();
+const openRecoveryWindowRequestSchema = z.string().uuid();
 const latestRecoveryRequestSchema = z.undefined();
 const listResultsQuerySchema = z.object({
   jobId: z.string().uuid().optional(),
@@ -56,6 +59,10 @@ export function parseResumeRequest(value: unknown): string {
   return resumeRequestSchema.parse(value);
 }
 
+export function parseOpenRecoveryWindowRequest(value: unknown): string {
+  return openRecoveryWindowRequestSchema.parse(value);
+}
+
 export function parseLatestRecoveryRequest(value: unknown): undefined {
   return latestRecoveryRequestSchema.parse(value);
 }
@@ -73,13 +80,40 @@ interface RegisterSearchIpcOptions {
     "recordSearchJobResult" | "listSearchJobResults" | "findLatestSearchJobId" |
     "loadSearchJobForResume" | "findLatestPausedSearchJob" | "markSearchJobRunning"
   >;
+  sessionManager: Pick<SessionManager, "focusRecoveryPage">;
   isTrustedSender(event: IpcMainInvokeEvent): boolean;
 }
 
-export function registerSearchIpc({ ipcMain, searchService, repository, isTrustedSender }: RegisterSearchIpcOptions): void {
-  let activeSearch: { jobId: string; controller: AbortController } | null = null;
+export interface SearchIpcLifecycle {
+  shutdown(): Promise<void>;
+  waitForIdle(): Promise<void>;
+}
+
+export function registerSearchIpc({
+  ipcMain,
+  searchService,
+  repository,
+  sessionManager,
+  isTrustedSender,
+}: RegisterSearchIpcOptions): SearchIpcLifecycle {
+  let activeSearch: {
+    jobId: string;
+    controller: AbortController;
+    completion: Promise<void>;
+  } | null = null;
+  let shuttingDown = false;
+  let shutdownPromise: Promise<void> | null = null;
   const assertTrustedSender = (event: IpcMainInvokeEvent) => {
     if (!isTrustedSender(event)) throw new Error("Unauthorized IPC sender");
+  };
+  const notifyProgress = (event: IpcMainInvokeEvent, payload: unknown): void => {
+    const sender = event.sender;
+    if (typeof sender.isDestroyed === "function" && sender.isDestroyed()) return;
+    try {
+      sender.send(SEARCH_CHANNELS.progress, payload);
+    } catch {
+      // A renderer may disappear while a valid business operation continues in the main process.
+    }
   };
 
   const runSearch = (
@@ -89,15 +123,15 @@ export function registerSearchIpc({ ipcMain, searchService, repository, isTruste
     controller: AbortController,
     initialProgress: SearchProgress,
     resume?: SearchResumeContext,
-  ) => {
+  ): Promise<void> => {
     let latestProgress = initialProgress;
-    void searchService.run(
+    return searchService.run(
       request,
       controller.signal,
       (progress) => {
         latestProgress = progress;
         repository.updateSearchJobProgress(jobId, progress);
-        event.sender.send(SEARCH_CHANNELS.progress, {
+        notifyProgress(event, {
           jobId,
           progress,
           outcome: null,
@@ -117,7 +151,7 @@ export function registerSearchIpc({ ipcMain, searchService, repository, isTruste
       const phase: SearchProgress["phase"] = summary.outcome.status === "completed"
         ? "complete"
         : summary.outcome.status;
-      event.sender.send(SEARCH_CHANNELS.progress, {
+      notifyProgress(event, {
         jobId,
         progress: {
           ...latestProgress,
@@ -139,7 +173,7 @@ export function registerSearchIpc({ ipcMain, searchService, repository, isTruste
         },
       };
       repository.completeSearchJob(jobId, outcome);
-      event.sender.send(SEARCH_CHANNELS.progress, {
+      notifyProgress(event, {
         jobId,
         progress: { ...latestProgress, phase: "failed", reason: outcome.reason },
         outcome,
@@ -152,12 +186,14 @@ export function registerSearchIpc({ ipcMain, searchService, repository, isTruste
   ipcMain.handle(SEARCH_CHANNELS.start, (event, rawRequest: unknown) => {
     assertTrustedSender(event);
     const request = parseSearchRequest(rawRequest);
+    if (shuttingDown) return { status: "shutting-down" as const };
     if (activeSearch !== null) {
       return { status: "busy" as const, activeJobId: activeSearch.jobId };
     }
     const job = repository.createSearchJob(request);
     const controller = new AbortController();
-    activeSearch = { jobId: job.id, controller };
+    const active = { jobId: job.id, controller, completion: Promise.resolve() };
+    activeSearch = active;
     const initialProgress: SearchProgress = {
       platform: request.filters.platforms[0],
       phase: "checking-login",
@@ -165,7 +201,7 @@ export function registerSearchIpc({ ipcMain, searchService, repository, isTruste
       matched: 0,
     };
 
-    runSearch(event, job.id, request, controller, initialProgress);
+    active.completion = runSearch(event, job.id, request, controller, initialProgress);
 
     return { status: "started" as const, jobId: job.id };
   });
@@ -173,6 +209,7 @@ export function registerSearchIpc({ ipcMain, searchService, repository, isTruste
   ipcMain.handle(SEARCH_CHANNELS.resume, (event, rawJobId: unknown) => {
     assertTrustedSender(event);
     const jobId = parseResumeRequest(rawJobId);
+    if (shuttingDown) return { status: "shutting-down" as const };
     if (activeSearch !== null) {
       return { status: "busy" as const, activeJobId: activeSearch.jobId };
     }
@@ -181,8 +218,9 @@ export function registerSearchIpc({ ipcMain, searchService, repository, isTruste
       return { status: "not-resumable" as const };
     }
     const controller = new AbortController();
-    activeSearch = { jobId, controller };
-    runSearch(
+    const active = { jobId, controller, completion: Promise.resolve() };
+    activeSearch = active;
+    active.completion = runSearch(
       event,
       jobId,
       stored.request,
@@ -195,7 +233,7 @@ export function registerSearchIpc({ ipcMain, searchService, repository, isTruste
       },
       {
         startedAt: new Date(stored.createdAt),
-        completedPlatforms: stored.recovery.completedPlatforms,
+        recovery: stored.recovery,
         existingResults: stored.results,
       },
     );
@@ -220,6 +258,14 @@ export function registerSearchIpc({ ipcMain, searchService, repository, isTruste
     };
   });
 
+  ipcMain.handle(SEARCH_CHANNELS.openRecoveryWindow, (event, rawJobId: unknown) => {
+    assertTrustedSender(event);
+    const jobId = parseOpenRecoveryWindowRequest(rawJobId);
+    const stored = repository.loadSearchJobForResume(jobId);
+    if (stored === null) return { status: "not-resumable" as const };
+    return sessionManager.focusRecoveryPage(stored.recovery.platform).then((status) => ({ status }));
+  });
+
   ipcMain.handle(SEARCH_CHANNELS.cancel, (event, rawJobId: unknown) => {
     assertTrustedSender(event);
     const jobId = parseCancelRequest(rawJobId);
@@ -235,4 +281,16 @@ export function registerSearchIpc({ ipcMain, searchService, repository, isTruste
     if (jobId === null) return { items: [], total: 0 };
     return repository.listSearchJobResults({ jobId, limit: query.limit, offset: query.offset });
   });
+
+  return {
+    waitForIdle: () => activeSearch?.completion ?? Promise.resolve(),
+    shutdown: () => {
+      if (shutdownPromise !== null) return shutdownPromise;
+      shuttingDown = true;
+      const active = activeSearch;
+      active?.controller.abort();
+      shutdownPromise = active?.completion ?? Promise.resolve();
+      return shutdownPromise;
+    },
+  };
 }

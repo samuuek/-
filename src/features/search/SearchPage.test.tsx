@@ -38,6 +38,7 @@ function installRadarApi(records: SearchResultRecord[]) {
       jobId: "00000000-0000-4000-8000-000000000000",
     }),
     getLatestRecovery: vi.fn().mockResolvedValue(null),
+    openRecoveryWindow: vi.fn().mockResolvedValue({ status: "focused" }),
     onProgress: vi.fn((listener: (event: SearchProgressEvent) => void) => {
       progressListener = listener;
       return () => undefined;
@@ -290,19 +291,34 @@ describe("SearchPage", () => {
   });
 
   it("renders a typed busy start result without treating it as a running job", async () => {
-    const search = installRadarApi([]);
+    const search = installRadarApi([completeVideo]);
+    search.getLatestRecovery.mockResolvedValue({
+      jobId: "00000000-0000-4000-8000-000000000000",
+      platform: "douyin",
+      reason: "verification-required",
+      scanned: 1,
+      matched: 1,
+      preservedCount: 1,
+      pageUrl: "https://www.douyin.com/search",
+      diagnostic: "douyin-verification-required",
+      resumable: true,
+    });
     search.start.mockResolvedValue({
       status: "busy",
       activeJobId: "10000000-0000-4000-8000-000000000000",
     });
     const user = userEvent.setup();
     render(<SearchPage />);
+    await user.click(await screen.findByRole("checkbox", { name: /选择视频/ }));
     await user.type(screen.getByLabelText("主题或 #话题"), "职场成长");
 
     await user.click(screen.getByRole("button", { name: "开始搜索" }));
 
     expect(await screen.findByText("已有搜索正在运行，请等待完成或取消后重试")).toBeVisible();
     expect(screen.getByRole("button", { name: "开始搜索" })).toBeEnabled();
+    expect(screen.getByRole("article")).toBeVisible();
+    expect(screen.getByText("已选择 1 条")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "抖音搜索需要手动验证" })).toBeVisible();
   });
 
   it("loads the latest paused job after restart and continues the same job", async () => {
@@ -321,6 +337,9 @@ describe("SearchPage", () => {
     const user = userEvent.setup();
     render(<SearchPage />);
     const continueButton = await screen.findByRole("button", { name: "继续" });
+
+    await user.click(screen.getByRole("button", { name: "打开验证窗口" }));
+    expect(search.openRecoveryWindow).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000000");
 
     await user.click(continueButton);
 
@@ -345,7 +364,7 @@ describe("SearchPage", () => {
   });
 
   it("enters running state before resume returns and keeps recovery after resume failure", async () => {
-    const search = installRadarApi([]);
+    const search = installRadarApi([completeVideo]);
     search.getLatestRecovery.mockResolvedValue({
       jobId: "00000000-0000-4000-8000-000000000000",
       platform: "xiaohongshu",
@@ -361,6 +380,8 @@ describe("SearchPage", () => {
     search.resume.mockImplementation(() => new Promise((_, reject) => { rejectResume = reject; }));
     const user = userEvent.setup();
     render(<SearchPage />);
+
+    await user.click(await screen.findByRole("checkbox", { name: /选择视频/ }));
 
     await user.click(await screen.findByRole("button", { name: "继续" }));
 
@@ -382,7 +403,7 @@ describe("SearchPage", () => {
       copy: "继续搜索失败，请确认登录或验证已完成后重试",
     },
   ])("keeps the recovery card for a $result.status resume response", async ({ result, copy }) => {
-    const search = installRadarApi([]);
+    const search = installRadarApi([completeVideo]);
     search.getLatestRecovery.mockResolvedValue({
       jobId: "00000000-0000-4000-8000-000000000000",
       platform: "douyin",
@@ -398,11 +419,15 @@ describe("SearchPage", () => {
     const user = userEvent.setup();
     render(<SearchPage />);
 
+    await user.click(await screen.findByRole("checkbox", { name: /选择视频/ }));
+
     await user.click(await screen.findByRole("button", { name: "继续" }));
 
     expect(await screen.findByText(copy)).toBeVisible();
     expect(screen.getByRole("button", { name: "继续" })).toBeEnabled();
     expect(screen.getByRole("heading", { name: "抖音搜索需要手动验证" })).toBeVisible();
+    expect(screen.getByRole("article")).toBeVisible();
+    expect(screen.getByText("已选择 1 条")).toBeVisible();
   });
 
   it("keeps the recovery card when resume pauses again for login", async () => {

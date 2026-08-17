@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { initializePlatformRuntime } from "./main-runtime";
+import {
+  createApplicationShutdown,
+  createWindowCloseHandler,
+  initializePlatformRuntime,
+} from "./main-runtime";
 
 describe("initializePlatformRuntime", () => {
   it("creates one session manager and shares it with account IPC and both live connectors", () => {
@@ -12,6 +16,8 @@ describe("initializePlatformRuntime", () => {
     const createSearchService = vi.fn(() => searchService);
     const registerAccountIpc = vi.fn();
     const registerSearchIpc = vi.fn();
+    const searchRuntime = { shutdown: vi.fn(), waitForIdle: vi.fn() };
+    registerSearchIpc.mockReturnValue(searchRuntime);
 
     const runtime = initializePlatformRuntime({
       useMockConnectors: false,
@@ -28,8 +34,8 @@ describe("initializePlatformRuntime", () => {
     expect(createMockConnectors).not.toHaveBeenCalled();
     expect(createSearchService).toHaveBeenCalledWith(liveConnectors);
     expect(registerAccountIpc).toHaveBeenCalledWith(sessionManager);
-    expect(registerSearchIpc).toHaveBeenCalledWith(searchService);
-    expect(runtime).toEqual({ sessionManager, connectors: liveConnectors, searchService });
+    expect(registerSearchIpc).toHaveBeenCalledWith(searchService, sessionManager);
+    expect(runtime).toEqual({ sessionManager, connectors: liveConnectors, searchService, searchRuntime });
   });
 
   it("keeps mock mode deterministic without constructing live connectors", () => {
@@ -45,11 +51,58 @@ describe("initializePlatformRuntime", () => {
       createMockConnectors: () => mockConnectors,
       createSearchService: (connectors) => ({ connectors }),
       registerAccountIpc,
-      registerSearchIpc: () => undefined,
+      registerSearchIpc: () => ({
+        shutdown: async () => undefined,
+        waitForIdle: async () => undefined,
+      }),
     });
 
     expect(createLiveConnectors).not.toHaveBeenCalled();
     expect(runtime.connectors).toBe(mockConnectors);
     expect(registerAccountIpc).toHaveBeenCalledWith(sessionManager);
+  });
+
+  it("serializes one before-quit drain before database close and permits the final recursive quit", async () => {
+    const order: string[] = [];
+    const shutdown = createApplicationShutdown({
+      shutdownSearch: async () => { order.push("search"); },
+      closeSessions: async () => { order.push("sessions"); },
+      closeDatabase: () => { order.push("database"); },
+      quit: () => { order.push("quit"); },
+    });
+    const firstEvent = { preventDefault: vi.fn() };
+    const repeatedEvent = { preventDefault: vi.fn() };
+
+    const first = shutdown(firstEvent);
+    const repeated = shutdown(repeatedEvent);
+    await Promise.all([first, repeated]);
+
+    expect(firstEvent.preventDefault).toHaveBeenCalledOnce();
+    expect(repeatedEvent.preventDefault).toHaveBeenCalledOnce();
+    expect(order).toEqual(["search", "sessions", "database", "quit"]);
+
+    const recursiveEvent = { preventDefault: vi.fn() };
+    await shutdown(recursiveEvent);
+    expect(recursiveEvent.preventDefault).not.toHaveBeenCalled();
+    expect(order).toEqual(["search", "sessions", "database", "quit"]);
+  });
+
+  it("waits for an active search to finish before quitting after the last Windows window closes", async () => {
+    let releaseSearch!: () => void;
+    const searchIdle = new Promise<void>((resolve) => { releaseSearch = resolve; });
+    const quit = vi.fn();
+    const handleAllWindowsClosed = createWindowCloseHandler({
+      platform: "win32",
+      waitForSearchIdle: () => searchIdle,
+      hasOpenWindows: () => false,
+      quit,
+    });
+
+    const closing = handleAllWindowsClosed();
+    expect(quit).not.toHaveBeenCalled();
+    releaseSearch();
+    await closing;
+
+    expect(quit).toHaveBeenCalledOnce();
   });
 });

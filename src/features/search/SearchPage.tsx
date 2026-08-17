@@ -65,6 +65,7 @@ export function SearchPage() {
           recovery={store.recovery}
           running={store.running}
           onResume={() => void store.resume()}
+          onOpenRecovery={() => void store.openRecoveryWindow()}
         />
       )}
 

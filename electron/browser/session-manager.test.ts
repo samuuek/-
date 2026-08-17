@@ -11,6 +11,14 @@ function contextStub(): PersistentBrowserContext {
   };
 }
 
+function recoveryPageStub() {
+  return {
+    bringToFront: vi.fn(async (): Promise<void> => undefined),
+    close: vi.fn(async (): Promise<void> => undefined),
+    isClosed: vi.fn(() => false),
+  };
+}
+
 function metadataStoreStub() {
   const statuses = new Map<Platform, "logged-out" | "authenticated" | "expired" | "verification-required">();
   return {
@@ -37,6 +45,91 @@ function metadataStoreStub() {
 }
 
 describe("SessionManager platform isolation", () => {
+  it("retains, focuses, and atomically claims one live recovery page", async () => {
+    const manager = new SessionManager({
+      userDataDirectory: path.join("C:", "radar-data"),
+      credentialStore: metadataStoreStub(),
+      launchPersistentContext: vi.fn(async () => contextStub()),
+    });
+    const page = recoveryPageStub();
+
+    await manager.retainRecoveryPage("douyin", page);
+
+    expect(page.bringToFront).toHaveBeenCalledOnce();
+    await expect(manager.focusRecoveryPage("douyin")).resolves.toBe("focused");
+    expect(page.bringToFront).toHaveBeenCalledTimes(2);
+    await expect(manager.claimRecoveryPage("douyin")).resolves.toBe(page);
+    await expect(manager.claimRecoveryPage("douyin")).resolves.toBeNull();
+    expect(page.close).not.toHaveBeenCalled();
+  });
+
+  it("replaces the prior recovery page and closes it within a bounded timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const manager = new SessionManager({
+        userDataDirectory: path.join("C:", "radar-data"),
+        credentialStore: metadataStoreStub(),
+        launchPersistentContext: vi.fn(async () => contextStub()),
+      });
+      const stuck = recoveryPageStub();
+      stuck.close.mockImplementation(() => new Promise<void>(() => undefined));
+      const replacement = recoveryPageStub();
+      await manager.retainRecoveryPage("douyin", stuck);
+
+      const replacing = manager.retainRecoveryPage("douyin", replacement);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(replacement.bringToFront).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await replacing;
+
+      expect(stuck.close).toHaveBeenCalledOnce();
+      expect(replacement.bringToFront).toHaveBeenCalledOnce();
+      await expect(manager.claimRecoveryPage("douyin")).resolves.toBe(replacement);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("opens the official login page in the persistent profile when no live page remains", async () => {
+    const context = contextStub();
+    const manager = new SessionManager({
+      userDataDirectory: path.join("C:", "radar-data"),
+      credentialStore: metadataStoreStub(),
+      launchPersistentContext: vi.fn(async () => context),
+    });
+
+    await expect(manager.focusRecoveryPage("xiaohongshu")).resolves.toBe("opened-login");
+
+    expect(context.openLoginPage).toHaveBeenCalledWith("https://www.xiaohongshu.com/");
+  });
+
+  it("closes retained recovery pages on clear and all platform resources on shutdown", async () => {
+    const contexts = new Map<Platform, PersistentBrowserContext>([
+      ["douyin", contextStub()],
+      ["xiaohongshu", contextStub()],
+    ]);
+    const manager = new SessionManager({
+      userDataDirectory: path.join("C:", "radar-data"),
+      credentialStore: metadataStoreStub(),
+      launchPersistentContext: vi.fn(async (profileDirectory) => contexts.get(path.basename(profileDirectory) as Platform)!),
+      removeProfileDirectory: vi.fn(async () => undefined),
+    });
+    await manager.openLogin("douyin");
+    await manager.openLogin("xiaohongshu");
+    const douyinPage = recoveryPageStub();
+    const xiaohongshuPage = recoveryPageStub();
+    await manager.retainRecoveryPage("douyin", douyinPage);
+    await manager.retainRecoveryPage("xiaohongshu", xiaohongshuPage);
+
+    await manager.clearSession("douyin");
+    await manager.closeAll();
+
+    expect(douyinPage.close).toHaveBeenCalledOnce();
+    expect(xiaohongshuPage.close).toHaveBeenCalledOnce();
+    expect(contexts.get("douyin")?.close).toHaveBeenCalledOnce();
+    expect(contexts.get("xiaohongshu")?.close).toHaveBeenCalledOnce();
+  });
+
   it("marks persisted authentication expired when restart verification finds no auth cookie", async () => {
     const store = metadataStoreStub();
     await store.save({ platform: "douyin", status: "authenticated" });

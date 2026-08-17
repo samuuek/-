@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -83,6 +83,7 @@ describe("search IPC integration", () => {
         () => new Date("2026-08-16T00:00:00Z"),
       ),
       repository,
+      sessionManager: { focusRecoveryPage: async () => "opened-login" },
       isTrustedSender: () => true,
     });
 
@@ -141,6 +142,7 @@ describe("search IPC integration", () => {
       },
       searchService: new SearchService([], repository),
       repository,
+      sessionManager: { focusRecoveryPage: async () => "opened-login" },
       isTrustedSender: () => false,
     });
     const untrustedEvent: IpcEvent = { sender: { send() {} }, senderFrame: {} };
@@ -161,6 +163,7 @@ describe("search IPC integration", () => {
     expect(() => handlers.get(SEARCH_CHANNELS.cancel)?.(untrustedEvent, "00000000-0000-4000-8000-000000000000")).toThrow("Unauthorized IPC sender");
     expect(() => handlers.get(SEARCH_CHANNELS.resume)?.(untrustedEvent, "00000000-0000-4000-8000-000000000000")).toThrow("Unauthorized IPC sender");
     expect(() => handlers.get(SEARCH_CHANNELS.latestRecovery)?.(untrustedEvent, undefined)).toThrow("Unauthorized IPC sender");
+    expect(() => handlers.get(SEARCH_CHANNELS.openRecoveryWindow)?.(untrustedEvent, "00000000-0000-4000-8000-000000000000")).toThrow("Unauthorized IPC sender");
     expect(() => handlers.get(SEARCH_CHANNELS.listResults)?.(untrustedEvent, { limit: 10, offset: 0 })).toThrow("Unauthorized IPC sender");
     expect(database.prepare("SELECT COUNT(*) AS count FROM search_jobs").get()).toEqual({ count: 0 });
   });
@@ -196,6 +199,7 @@ describe("search IPC integration", () => {
       },
       searchService: new SearchService([connector], repository),
       repository,
+      sessionManager: { focusRecoveryPage: async () => "opened-login" },
       isTrustedSender: () => true,
     });
     let resolveDone!: () => void;
@@ -232,6 +236,57 @@ describe("search IPC integration", () => {
     expect(connectorStarts).toBe(1);
     releaseSearch();
     await done;
+  });
+
+  it.each([
+    { name: "destroyed", isDestroyed: () => true, throwFirstSend: false },
+    { name: "send-failed", isDestroyed: () => false, throwFirstSend: true },
+  ])("completes business state when the renderer is $name", async ({ isDestroyed, throwFirstSend }) => {
+    const directory = mkdtempSync(join(tmpdir(), "radar-search-ipc-renderer-gone-"));
+    const database = openDatabase(join(directory, "radar.sqlite"));
+    cleanups.push(() => {
+      database.close();
+      rmSync(directory, { recursive: true, force: true });
+    });
+    const repository = new VideoRepository(database);
+    const handlers = new Map<string, Handler>();
+    registerSearchIpc({
+      ipcMain: { handle: (channel, handler) => { handlers.set(channel, handler as Handler); } },
+      searchService: new SearchService([new MockConnector("douyin", [qualifyingVideo])], repository),
+      repository,
+      sessionManager: { focusRecoveryPage: async () => "opened-login" },
+      isTrustedSender: () => true,
+    });
+    const send = vi.fn(() => undefined);
+    if (throwFirstSend) send.mockImplementationOnce(() => { throw new Error("renderer closed during send"); });
+    let resolveTerminal!: () => void;
+    const terminal = new Promise<void>((resolve) => { resolveTerminal = resolve; });
+    const originalComplete = repository.completeSearchJob.bind(repository);
+    const complete = vi.spyOn(repository, "completeSearchJob");
+    complete.mockImplementation((...args) => {
+      const result = originalComplete(...args);
+      resolveTerminal();
+      return result;
+    });
+    const event = { sender: { send, isDestroyed } } as unknown as IpcEvent;
+
+    const started = handlers.get(SEARCH_CHANNELS.start)?.(event, {
+      query: "职场成长",
+      hashtags: [],
+      filters: {
+        platforms: ["douyin"],
+        maxFollowers: null,
+        minLikes: null,
+        minLikeFollowerRatio: null,
+        publishedWithinDays: null,
+        perPlatformLimit: 3,
+      },
+    }) as { jobId: string };
+    await terminal;
+
+    expect(database.prepare("SELECT status FROM search_jobs WHERE id = ?").get(started.jobId))
+      .toEqual({ status: "completed" });
+    if (isDestroyed()) expect(send).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -282,6 +337,7 @@ describe("search IPC integration", () => {
       },
       searchService: new SearchService([connector], repository),
       repository,
+      sessionManager: { focusRecoveryPage: async () => "opened-login" },
       isTrustedSender: () => true,
     });
     let terminalEvent: { jobId: string; outcome: unknown } | undefined;
@@ -321,5 +377,63 @@ describe("search IPC integration", () => {
     expect(JSON.parse(persisted.terminal_reason)).toEqual(expected.reason);
     expect(JSON.stringify({ terminalEvent, persisted })).not.toContain("secret-token");
     expect(JSON.stringify({ terminalEvent, persisted })).not.toContain("<html>");
+  });
+
+  it("shutdown blocks new jobs, aborts the active search, and waits for its terminal write", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "radar-search-ipc-shutdown-"));
+    const database = openDatabase(join(directory, "radar.sqlite"));
+    cleanups.push(() => {
+      database.close();
+      rmSync(directory, { recursive: true, force: true });
+    });
+    const repository = new VideoRepository(database);
+    let signalStarted!: () => void;
+    const startedSearching = new Promise<void>((resolve) => { signalStarted = resolve; });
+    const connector = {
+      platform: "douyin" as const,
+      async checkLogin() { return "authenticated" as const; },
+      async *search(_request: unknown, signal: AbortSignal) {
+        signalStarted();
+        await new Promise<void>((_resolve, reject) => {
+          signal.addEventListener("abort", () => {
+            const error = new Error("cancelled for shutdown");
+            error.name = "AbortError";
+            reject(error);
+          }, { once: true });
+        });
+      },
+    };
+    const handlers = new Map<string, Handler>();
+    const lifecycle = registerSearchIpc({
+      ipcMain: { handle: (channel, handler) => { handlers.set(channel, handler as Handler); } },
+      searchService: new SearchService([connector], repository),
+      repository,
+      sessionManager: { focusRecoveryPage: async () => "opened-login" },
+      isTrustedSender: () => true,
+    });
+    const event: IpcEvent = { sender: { send() {} } };
+    const request = {
+      query: "职场成长",
+      hashtags: [],
+      filters: {
+        platforms: ["douyin"],
+        maxFollowers: null,
+        minLikes: null,
+        minLikeFollowerRatio: null,
+        publishedWithinDays: null,
+        perPlatformLimit: 3,
+      },
+    };
+    const active = handlers.get(SEARCH_CHANNELS.start)?.(event, request) as { jobId: string };
+    await startedSearching;
+
+    const firstShutdown = lifecycle.shutdown();
+    const secondShutdown = lifecycle.shutdown();
+    await Promise.all([firstShutdown, secondShutdown]);
+
+    expect(database.prepare("SELECT status FROM search_jobs WHERE id = ?").get(active.jobId))
+      .toEqual({ status: "cancelled" });
+    expect(handlers.get(SEARCH_CHANNELS.start)?.(event, request)).toEqual({ status: "shutting-down" });
+    expect(database.prepare("SELECT COUNT(*) AS count FROM search_jobs").get()).toEqual({ count: 1 });
   });
 });

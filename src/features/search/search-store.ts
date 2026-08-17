@@ -137,11 +137,6 @@ export function useSearchStore() {
     starting.current = true;
     setRunning(true);
     setProgressText("正在检查平台登录状态…");
-    setRecords([]);
-    setTotal(0);
-    setPage(1);
-    setSelected(new Set());
-    setRecovery(null);
     const terms = parseSearchText(searchText);
     try {
       const started = await window.radar.search.start({ ...terms, filters });
@@ -150,6 +145,16 @@ export function useSearchStore() {
         setProgressText("已有搜索正在运行，请等待完成或取消后重试");
         return;
       }
+      if (started.status === "shutting-down") {
+        setRunning(false);
+        setProgressText("应用正在退出，无法开始新搜索");
+        return;
+      }
+      setRecords([]);
+      setTotal(0);
+      setPage(1);
+      setSelected(new Set());
+      setRecovery(null);
       activeJobId.current = started.jobId;
       setJobId(started.jobId);
       const pending = pendingProgress.current.get(started.jobId);
@@ -181,6 +186,11 @@ export function useSearchStore() {
         setProgressText("继续搜索失败，请确认登录或验证已完成后重试");
         return;
       }
+      if (resumed.status === "shutting-down") {
+        setRunning(false);
+        setProgressText("应用正在退出，无法继续搜索");
+        return;
+      }
       activeJobId.current = resumed.jobId;
       setJobId(resumed.jobId);
       const pending = pendingProgress.current.get(resumed.jobId);
@@ -194,6 +204,18 @@ export function useSearchStore() {
       starting.current = false;
     }
   }, [applyProgress, recovery, refreshResults, running]);
+
+  const openRecoveryWindow = useCallback(async () => {
+    if (recovery === null) return;
+    try {
+      const result = await window.radar.search.openRecoveryWindow(recovery.jobId);
+      if (result.status === "not-resumable") {
+        setProgressText("验证窗口已失效，请重新开始搜索");
+      }
+    } catch {
+      setProgressText("无法打开验证窗口，请重试");
+    }
+  }, [recovery]);
 
   const cancel = useCallback(async () => {
     if (jobId === null) return;
@@ -232,6 +254,7 @@ export function useSearchStore() {
     running,
     progressText,
     recovery,
+    openRecoveryWindow,
     start,
     resume,
     cancel,

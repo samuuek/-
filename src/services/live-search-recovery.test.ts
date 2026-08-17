@@ -6,7 +6,7 @@ import { ConnectorPauseError } from "../../electron/browser/browser-policy";
 import { openDatabase } from "../../electron/db/database";
 import { VideoRepository } from "../../electron/db/video-repository";
 import type { Platform, VideoRecord } from "../domain/video";
-import type { PlatformConnector, SearchRequest } from "../connectors/platform-connector";
+import type { PlatformConnector, PlatformSearchCursor, SearchRequest } from "../connectors/platform-connector";
 import { SearchService } from "./search-service";
 import { qualifyingVideo } from "../../tests/fixtures/videos";
 
@@ -42,7 +42,7 @@ function recordFor(platform: Platform, id: string): VideoRecord {
 
 function authenticatedConnector(
   platform: Platform,
-  search: (signal: AbortSignal) => AsyncIterable<VideoRecord>,
+  search: (signal: AbortSignal, cursor?: PlatformSearchCursor) => AsyncIterable<VideoRecord>,
   events: string[],
 ): PlatformConnector {
   return {
@@ -51,9 +51,9 @@ function authenticatedConnector(
       events.push(`${platform}:login`);
       return "authenticated";
     },
-    search(_request, signal) {
+    search(_request, signal, cursor) {
       events.push(`${platform}:search`);
-      return search(signal);
+      return search(signal, cursor);
     },
   };
 }
@@ -184,7 +184,9 @@ describe("live search recovery", () => {
     const restored = database.repository.loadSearchJobForResume(job.id);
     expect(restored).not.toBeNull();
     const events: string[] = [];
-    const douyin = authenticatedConnector("douyin", async function* () {
+    let receivedCursor: PlatformSearchCursor | undefined;
+    const douyin = authenticatedConnector("douyin", async function* (_signal, cursor) {
+      receivedCursor = cursor;
       yield { ...prior, likes: (prior.likes ?? 0) + 1, capturedAt: "2026-08-17T00:00:00.000Z" };
       yield recordFor("douyin", "dy-new");
     }, events);
@@ -202,7 +204,7 @@ describe("live search recovery", () => {
       },
       {
         startedAt: new Date(restored!.createdAt),
-        completedPlatforms: restored!.recovery.completedPlatforms,
+        recovery: restored!.recovery,
         existingResults: restored!.results,
       },
     );
@@ -220,6 +222,12 @@ describe("live search recovery", () => {
       "xiaohongshu:login",
       "xiaohongshu:search",
     ]);
+    expect(receivedCursor).toEqual({
+      platform: "douyin",
+      uniqueScanned: 1,
+      uniqueMatched: 1,
+      seenKeys: ["id:dy-prior"],
+    });
     expect(database.repository.listSearchJobResults({ jobId: job.id, limit: 10, offset: 0 }).items
       .map((record) => record.platformVideoId)).toEqual(["dy-prior", "dy-new", "xhs-new"]);
   });
@@ -241,11 +249,51 @@ describe("live search recovery", () => {
       new AbortController().signal,
       undefined,
       undefined,
-      { startedAt: new Date(), completedPlatforms: ["douyin"], existingResults: [] },
+      {
+        startedAt: new Date(),
+        recovery: {
+          platform: "xiaohongshu",
+          resumeCursor: { platform: "xiaohongshu", uniqueScanned: 0, uniqueMatched: 0 },
+          completedPlatforms: ["douyin"],
+          platformStates: { douyin: "completed", xiaohongshu: "paused" },
+          stopReason: "verification-required",
+          pageUrl: "https://www.xiaohongshu.com/search_result",
+          diagnostic: "xiaohongshu-verification-required",
+          resumable: true,
+        },
+        existingResults: [],
+      },
     );
 
     expect(summary.completedPlatforms).toEqual(["douyin", "xiaohongshu"]);
     expect(events).toEqual(["xiaohongshu:login", "xiaohongshu:search"]);
+  });
+
+  it("rejects a resume cursor whose unique counts do not match stored job results", async () => {
+    const database = createRepository();
+    databases.push(database);
+    const service = new SearchService([], database.repository);
+
+    await expect(service.run(
+      { ...request, filters: { ...request.filters, platforms: ["douyin"] } },
+      new AbortController().signal,
+      undefined,
+      undefined,
+      {
+        startedAt: new Date(),
+        recovery: {
+          platform: "douyin",
+          resumeCursor: { platform: "douyin", uniqueScanned: 2, uniqueMatched: 1 },
+          completedPlatforms: [],
+          platformStates: { douyin: "paused", xiaohongshu: "skipped" },
+          stopReason: "verification-required",
+          pageUrl: "https://www.douyin.com/search",
+          diagnostic: "douyin-verification-required",
+          resumable: true,
+        },
+        existingResults: [],
+      },
+    )).rejects.toThrow("Resume cursor counts do not match stored results");
   });
 
   it("turns unsupported page drift into a sanitized non-resumable failure", async () => {

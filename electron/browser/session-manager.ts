@@ -7,6 +7,7 @@ import type {
   SessionMetadata,
   SessionMetadataStore,
 } from "../security/credential-store";
+import { closeConnectorPage } from "../../src/connectors/shared/page-lifecycle";
 export type { AccountStatus } from "../security/credential-store";
 
 const loginUrls: Record<Platform, string> = {
@@ -20,6 +21,9 @@ export interface PersistentBrowserContext {
   detectStatus?(platform: Platform): Promise<"authenticated" | "verification-required">;
   newPage?(): Promise<Page>;
 }
+
+export type RecoveryPage = Pick<Page, "bringToFront" | "close" | "isClosed">;
+export type RecoveryWindowResult = "focused" | "opened-login";
 
 export interface PersistentContextLaunchOptions {
   headless: false;
@@ -62,6 +66,7 @@ interface SessionManagerOptions {
 
 export class SessionManager {
   private readonly contexts = new Map<Platform, PersistentBrowserContext>();
+  private readonly recoveryPages = new Map<Platform, RecoveryPage>();
   private readonly operationTails = new Map<Platform, Promise<void>>();
   private readonly removeProfileDirectory: (profileDirectory: string) => Promise<void>;
   private readonly now: () => Date;
@@ -87,6 +92,53 @@ export class SessionManager {
 
   async clearSession(platform: Platform): Promise<void> {
     await this.enqueuePlatformOperation(platform, () => this.clearSessionUnlocked(platform));
+  }
+
+  async retainRecoveryPage(platform: Platform, page: RecoveryPage): Promise<void> {
+    await this.enqueuePlatformOperation(platform, async () => {
+      const previous = this.recoveryPages.get(platform);
+      if (previous !== undefined && previous !== page) {
+        await closeConnectorPage(previous).catch(() => undefined);
+      }
+      this.recoveryPages.set(platform, page);
+      await page.bringToFront();
+    });
+  }
+
+  async focusRecoveryPage(platform: Platform): Promise<RecoveryWindowResult> {
+    return this.enqueuePlatformOperation(platform, async () => {
+      const page = this.recoveryPages.get(platform);
+      if (page !== undefined && !page.isClosed()) {
+        await page.bringToFront();
+        return "focused";
+      }
+      if (page !== undefined) this.recoveryPages.delete(platform);
+      await this.openLoginUnlocked(platform);
+      return "opened-login";
+    });
+  }
+
+  async claimRecoveryPage(platform: Platform): Promise<RecoveryPage | null> {
+    return this.enqueuePlatformOperation(platform, async () => {
+      const page = this.recoveryPages.get(platform);
+      if (page === undefined) return null;
+      this.recoveryPages.delete(platform);
+      if (page.isClosed()) return null;
+      return page;
+    });
+  }
+
+  async closeAll(): Promise<void> {
+    await Promise.all((["douyin", "xiaohongshu"] as const).map((platform) => (
+      this.enqueuePlatformOperation(platform, async () => {
+        const page = this.recoveryPages.get(platform);
+        this.recoveryPages.delete(platform);
+        if (page !== undefined) await closeConnectorPage(page).catch(() => undefined);
+        const context = this.contexts.get(platform);
+        this.contexts.delete(platform);
+        if (context !== undefined) await closeConnectorPage(context).catch(() => undefined);
+      })
+    )));
   }
 
   private async openLoginUnlocked(platform: Platform): Promise<AccountStatus> {
@@ -169,10 +221,13 @@ export class SessionManager {
   }
 
   private async clearSessionUnlocked(platform: Platform): Promise<void> {
+    const recoveryPage = this.recoveryPages.get(platform);
+    this.recoveryPages.delete(platform);
+    if (recoveryPage !== undefined) await closeConnectorPage(recoveryPage).catch(() => undefined);
     const context = this.contexts.get(platform);
     if (context !== undefined) {
-      await context.close();
       this.contexts.delete(platform);
+      await closeConnectorPage(context).catch(() => undefined);
     }
     await this.removeProfileDirectory(this.profileDirectory(platform));
     await this.options.credentialStore.remove(platform);

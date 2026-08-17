@@ -18,12 +18,18 @@ import {
 } from "./browser/browser-policy";
 import { DouyinConnector } from "../src/connectors/douyin/douyin-connector";
 import { XiaohongshuConnector } from "../src/connectors/xiaohongshu/xiaohongshu-connector";
-import { initializePlatformRuntime } from "./main-runtime";
+import {
+  createApplicationShutdown,
+  createWindowCloseHandler,
+  initializePlatformRuntime,
+} from "./main-runtime";
+import type { SearchIpcLifecycle } from "./ipc/search-ipc";
 
 const useMockConnectors = process.argv.includes("--mock-connectors");
 type RuntimeSessionManager = Pick<
   SessionManager,
   "getStatus" | "openLogin" | "clearSession" | "getContext"
+  | "retainRecoveryPage" | "claimRecoveryPage" | "focusRecoveryPage" | "closeAll"
 >;
 
 if (useMockConnectors && process.env.RADAR_E2E_DATA_DIR) {
@@ -65,6 +71,8 @@ const rendererUrl = app.isPackaged || useMockConnectors
   ? pathToFileURL(rendererFilePath).toString()
   : "http://localhost:5173/";
 let applicationWindow: BrowserWindow | null = null;
+let searchIpcLifecycle: SearchIpcLifecycle | null = null;
+let runtimeSessionManager: RuntimeSessionManager | null = null;
 
 function createWindow() {
   const window = new BrowserWindow({
@@ -91,7 +99,7 @@ function createWindow() {
 }
 
 void app.whenReady().then(() => {
-  initializePlatformRuntime<RuntimeSessionManager, PlatformConnector, SearchService>({
+  const runtime = initializePlatformRuntime<RuntimeSessionManager, PlatformConnector, SearchService>({
     useMockConnectors,
     createSessionManager: () => useMockConnectors
       ? {
@@ -99,6 +107,10 @@ void app.whenReady().then(() => {
           openLogin: async () => "authenticated" as const,
           clearSession: async () => undefined,
           getContext: async () => null,
+          retainRecoveryPage: async () => undefined,
+          claimRecoveryPage: async () => null,
+          focusRecoveryPage: async () => "opened-login" as const,
+          closeAll: async () => undefined,
         }
       : new SessionManager({
           userDataDirectory: app.getPath("userData"),
@@ -130,13 +142,16 @@ void app.whenReady().then(() => {
       sessionManager,
       isTrustedSender: (event) => isTrustedApplicationFrame(event, applicationWindow, rendererUrl),
     }),
-    registerSearchIpc: (searchService) => registerSearchIpc({
+    registerSearchIpc: (searchService, sessionManager) => registerSearchIpc({
       ipcMain,
       searchService,
       repository,
+      sessionManager,
       isTrustedSender: (event) => isTrustedApplicationFrame(event, applicationWindow, rendererUrl),
     }),
   });
+  searchIpcLifecycle = runtime.searchRuntime;
+  runtimeSessionManager = runtime.sessionManager;
   createWindow();
 
   app.on("activate", () => {
@@ -146,12 +161,24 @@ void app.whenReady().then(() => {
   });
 });
 
-app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") {
-    app.quit();
-  }
+const handleAllWindowsClosed = createWindowCloseHandler({
+  platform: process.platform,
+  waitForSearchIdle: () => searchIpcLifecycle?.waitForIdle() ?? Promise.resolve(),
+  hasOpenWindows: () => BrowserWindow.getAllWindows().length > 0,
+  quit: () => app.quit(),
 });
 
-app.on("before-quit", () => {
-  database.close();
+app.on("window-all-closed", () => {
+  void handleAllWindowsClosed();
+});
+
+const shutdownApplication = createApplicationShutdown({
+  shutdownSearch: () => searchIpcLifecycle?.shutdown() ?? Promise.resolve(),
+  closeSessions: () => runtimeSessionManager?.closeAll() ?? Promise.resolve(),
+  closeDatabase: () => database.close(),
+  quit: () => app.quit(),
+});
+
+app.on("before-quit", (event) => {
+  void shutdownApplication(event);
 });

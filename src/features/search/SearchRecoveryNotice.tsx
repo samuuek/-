@@ -4,6 +4,7 @@ interface SearchRecoveryNoticeProps {
   recovery: SearchRecoveryNoticeState;
   running: boolean;
   onResume(): void;
+  onOpenRecovery(): void;
 }
 
 const platformNames = {
@@ -11,7 +12,12 @@ const platformNames = {
   xiaohongshu: "小红书",
 } as const;
 
-export function SearchRecoveryNotice({ recovery, running, onResume }: SearchRecoveryNoticeProps) {
+export function SearchRecoveryNotice({
+  recovery,
+  running,
+  onResume,
+  onOpenRecovery,
+}: SearchRecoveryNoticeProps) {
   const platformName = platformNames[recovery.platform];
   const heading = recovery.reason === "login-expired"
     ? `${platformName}登录已失效`
@@ -26,9 +32,9 @@ export function SearchRecoveryNotice({ recovery, running, onResume }: SearchReco
         <h3 id="search-recovery-heading">{heading}</h3>
         <p>已保留 {recovery.preservedCount} 条符合条件的结果</p>
         <p className="recovery-notice__diagnostic">安全诊断：{recovery.diagnostic}</p>
-        {recovery.pageUrl !== null && (
-          <a href={recovery.pageUrl} target="_blank" rel="noreferrer">查看平台页面</a>
-        )}
+        <button className="secondary-button" type="button" onClick={onOpenRecovery}>
+          打开验证窗口
+        </button>
       </div>
       {recovery.resumable && (
         <button className="primary-button" type="button" disabled={running} onClick={onResume}>

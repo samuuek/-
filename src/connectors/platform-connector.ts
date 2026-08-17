@@ -42,6 +42,8 @@ export interface SearchRecoveryCheckpoint {
   resumable: boolean;
 }
 
+export type PlatformSearchCursor = SearchRecoveryCheckpoint["resumeCursor"] & { seenKeys: string[] };
+
 interface SearchTerminalDiagnostic {
   diagnostic?: SearchDiagnosticCode;
   pageUrl?: string | null;
@@ -70,5 +72,5 @@ export interface SearchProgress {
 export interface PlatformConnector {
   readonly platform: Platform;
   checkLogin(signal: AbortSignal): Promise<"authenticated" | "expired">;
-  search(request: SearchRequest, signal: AbortSignal): AsyncIterable<VideoRecord>;
+  search(request: SearchRequest, signal: AbortSignal, cursor?: PlatformSearchCursor): AsyncIterable<VideoRecord>;
 }

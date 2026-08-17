@@ -30,11 +30,17 @@ export interface SearchProgressEvent {
 
 export type SearchStartResult =
   | { status: "started"; jobId: string }
-  | { status: "busy"; activeJobId: string };
+  | { status: "busy"; activeJobId: string }
+  | { status: "shutting-down" };
 
 export type SearchResumeResult =
   | { status: "resumed"; jobId: string }
   | { status: "busy"; activeJobId: string }
+  | { status: "not-resumable" }
+  | { status: "shutting-down" };
+
+export type OpenRecoveryWindowResult =
+  | { status: "focused" | "opened-login" }
   | { status: "not-resumable" };
 
 export interface SearchRecoveryNoticeState {
@@ -58,6 +64,7 @@ export interface RadarApi {
   search: {
     start(request: SearchRequest): Promise<SearchStartResult>;
     resume(jobId: string): Promise<SearchResumeResult>;
+    openRecoveryWindow(jobId: string): Promise<OpenRecoveryWindowResult>;
     cancel(jobId: string): Promise<{ cancelled: boolean }>;
     getLatestRecovery(): Promise<SearchRecoveryNoticeState | null>;
     listResults(query: ResultPageQuery): Promise<ResultPage>;
