@@ -11,3 +11,4 @@ Baseline: 371/371 tests passing
 - Task 4: implementation complete — iOS-style topic/video cards, strict trusted IPC/preload, latest/partial/cancel lifecycle, topic-to-search and analysis handoffs, shared production runtime, deterministic mock E2E, and fail-closed missing bridge
 - Task 4 review fix round 1: complete — active trending jobs, cancel controls, progress, and terminal snapshots survive module navigation; busy jobs are adopted by ID
 - Task 4 review fix round 2: complete — local-day custom ranges and normalized request-bound active jobs prevent cross-filter/current-topic snapshot contamination; live three-record smoke contract clarified without changing public limits
+- Task 4 review fix round 2 integration: complete — deterministic mock records and ranking share one clock; focused/full/type/build/runtime and all 3 Electron E2E workflows pass
