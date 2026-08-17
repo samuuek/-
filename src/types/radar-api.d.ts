@@ -9,6 +9,7 @@ import type { SearchResultRecord } from "../domain/video";
 import type { Platform } from "../domain/video";
 import type { TrendingRequest } from "../domain/trending";
 import type { TrendingProgress, TrendingSnapshot } from "../services/trending-service";
+import type { StoredVideoAnalysis } from "../../electron/db/video-repository";
 
 export type AccountStatus = "logged-out" | "authenticated" | "expired" | "verification-required";
 export type PlatformAccountStatuses = Record<Platform, AccountStatus>;
@@ -93,13 +94,29 @@ export interface RadarApi {
   analysis?: {
     health(): Promise<LocalModelHealth>;
     models(): Promise<LocalModelInfo[]>;
-    generate(request: { taskId: string; model: string; prompt: string }): Promise<
-      | { status: "completed"; result: { model: string; response: string } }
-      | { status: "busy"; activeTaskId: string }
-      | { status: "shutting-down" }
-    >;
-    cancel(request: { taskId: string }): Promise<{ cancelled: boolean }>;
+    start(videoKey: string): Promise<AnalysisStartResult>;
+    cancel(taskId: string): Promise<{ cancelled: boolean }>;
+    retry(analysisId: string): Promise<AnalysisStartResult | { status: "not-found" }>;
+    status(): Promise<{ status: "idle" } | { status: "running"; taskId: string; videoKey: string }>;
+    history(videoKey: string): Promise<StoredVideoAnalysis[]>;
+    onProgress(listener: (event: AnalysisProgressEvent) => void): () => void;
   };
+}
+
+export type AnalysisStartResult =
+  | { status: "started"; taskId: string; videoKey: string }
+  | { status: "busy"; activeTaskId: string; videoKey: string }
+  | { status: "shutting-down" };
+
+export type AnalysisPhase = "preparing" | "transcribing" | "analyzing" | "complete" | "failed" | "cancelled";
+
+export interface AnalysisProgressEvent {
+  taskId: string;
+  videoKey: string;
+  phase: AnalysisPhase;
+  analysisId?: string;
+  analysis?: StoredVideoAnalysis;
+  error?: "analysis-failed";
 }
 
 export type TrendingStartResult =

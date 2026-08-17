@@ -179,10 +179,9 @@ describe("SearchPage", () => {
 
     await user.click(await screen.findByRole("button", { name: "拆解视频" }));
 
-    expect(screen.getByRole("heading", { name: "视频拆解准备" })).toBeVisible();
-    expect(screen.getByText("视频标识 douyin:work-001")).toBeVisible();
-    expect(screen.getByText("拒绝无效加班的三句话")).toBeVisible();
-    expect(screen.getByRole("link", { name: "查看待拆解原视频" })).toHaveAttribute("href", completeVideo.canonicalUrl);
+    expect(screen.getByRole("region", { name: "视频拆解" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "拒绝无效加班的三句话" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "打开原视频" })).toHaveAttribute("href", completeVideo.canonicalUrl);
   });
 
   it("enters running state before the start IPC promise resolves", async () => {

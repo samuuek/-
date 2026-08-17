@@ -251,8 +251,8 @@ describe("TrendingPage", () => {
     expect(original).toHaveAttribute("target", "_blank");
 
     await user.click(screen.getAllByRole("button", { name: "拆解视频" })[0]);
-    expect(screen.getByRole("heading", { name: "视频拆解准备" })).toBeVisible();
-    expect(screen.getByText("热门视频 1")).toBeVisible();
+    expect(screen.getByRole("region", { name: "视频拆解" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "热门视频 1" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "返回热门发现" }));
     expect(await screen.findByRole("heading", { name: "近期热门灵感" })).toBeVisible();
   });

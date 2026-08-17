@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { videoStableKey, type VideoRecord } from "../../domain/video";
+import type { VideoRecord } from "../../domain/video";
 import { ResultList } from "./ResultList";
 import { SearchControls } from "./SearchControls";
 import { useSearchStore, type ResultSort } from "./search-store";
 import { usePlatformAccountStatuses } from "../settings/PlatformAccounts";
 import { SearchRecoveryNotice } from "./SearchRecoveryNotice";
+import { AnalysisPage } from "../analysis/AnalysisPage";
 
 export function SearchPage({ initialSearchText = "", onSearchJobStarted }: { initialSearchText?: string; onSearchJobStarted?(jobId: string): void }) {
   const store = useSearchStore(initialSearchText, onSearchJobStarted);
@@ -20,19 +21,7 @@ export function SearchPage({ initialSearchText = "", onSearchJobStarted }: { ini
         : "未登录";
 
   if (analysisTarget !== null) {
-    return (
-      <section className="analysis-handoff" aria-label="视频拆解准备">
-        <button className="secondary-button" type="button" onClick={() => setAnalysisTarget(null)}>返回搜索结果</button>
-        <h2>视频拆解准备</h2>
-        <p>已把这条视频交给本地分析流程。AI 拆解将在后续阶段接入。</p>
-        <div className="analysis-handoff__record">
-          <span>视频标识 {videoStableKey(analysisTarget)}</span>
-          <strong>{analysisTarget.title}</strong>
-          <span>{analysisTarget.authorName}</span>
-          <a href={analysisTarget.canonicalUrl} target="_blank" rel="noreferrer">查看待拆解原视频</a>
-        </div>
-      </section>
-    );
+    return <AnalysisPage video={analysisTarget} backLabel="返回搜索结果" onBack={() => setAnalysisTarget(null)} />;
   }
 
   return (

@@ -334,6 +334,28 @@ export class VideoRepository {
     return this.listAnalysisHistory(videoKey)[0] ?? null;
   }
 
+  findAnalysisById(analysisId: string): StoredVideoAnalysis | null {
+    const parsedId = z.string().uuid().parse(analysisId);
+    const row = this.database.prepare(`
+      SELECT id, video_key, schema_version, completeness, source_mode, validated_json,
+             model_identifier, created_at, updated_at
+      FROM analyses
+      WHERE id = ? AND validated_json IS NOT NULL
+      LIMIT 1
+    `).get(parsedId) as {
+      id: string; video_key: string; schema_version: number; completeness: AnalysisCompleteness;
+      source_mode: AnalysisSourceMode; validated_json: string; model_identifier: string;
+      created_at: string; updated_at: string;
+    } | undefined;
+    if (row === undefined) return null;
+    return saveVideoAnalysisSchema.parse({
+      id: row.id, videoKey: row.video_key, schemaVersion: row.schema_version,
+      completeness: row.completeness, sourceMode: row.source_mode,
+      analysis: JSON.parse(row.validated_json), modelIdentifier: row.model_identifier,
+      createdAt: row.created_at, updatedAt: row.updated_at,
+    }) as StoredVideoAnalysis;
+  }
+
   recordSearchJobResult(
     jobId: string,
     videoId: number,

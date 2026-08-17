@@ -33,6 +33,11 @@ import { TrendingService } from "../src/services/trending-service";
 import { ModelRuntime } from "./ai/model-runtime";
 import { registerAnalysisIpc, type AnalysisIpcLifecycle } from "./ipc/analysis-ipc";
 import { createMockRecords } from "./mock-records";
+import { AnalysisService } from "../src/services/analysis-service";
+import { TranscriptSourceResolverImpl } from "./ai/transcript-source-resolver";
+import { createMockTranscriptSourceResolver } from "./ai/mock-transcript-source-resolver";
+import { MockAnalysisRuntime } from "./ai/mock-analysis-runtime";
+import { TempMediaLease } from "./ai/temp-media-lease";
 
 const useMockConnectors = process.argv.includes("--mock-connectors");
 const mockReferenceTime = Date.now();
@@ -83,7 +88,8 @@ function createWindow() {
   }
 }
 
-void app.whenReady().then(() => {
+void app.whenReady().then(async () => {
+  await TempMediaLease.cleanupExpired({ maxAgeMs: 24 * 60 * 60 * 1_000 });
   const browserPolicy = new BrowserPolicy({
     isRetryableNavigationError: isRetryablePlaywrightNavigationError,
   });
@@ -168,7 +174,7 @@ void app.whenReady().then(() => {
     repository: trendingRepository,
     isTrustedSender: (event) => isTrustedApplicationFrame(event, applicationWindow, rendererUrl),
   });
-  const modelRuntime = new ModelRuntime({
+  const modelRuntime = useMockConnectors ? new MockAnalysisRuntime() : new ModelRuntime({
     endpoint: "http://127.0.0.1:11434",
     storageDirectory: path.join(app.getPath("home"), ".ollama", "models"),
     isInstalled: async () => {
@@ -180,9 +186,19 @@ void app.whenReady().then(() => {
       }
     },
   });
+  const analysisService = new AnalysisService({
+    repository,
+    modelRuntime,
+    modelIdentifier: modelRuntime.configuration().selectedModel,
+    transcriptSourceResolver: useMockConnectors
+      ? createMockTranscriptSourceResolver()
+      : new TranscriptSourceResolverImpl({ sessionManager: runtime.sessionManager }),
+  });
   analysisIpcLifecycle = registerAnalysisIpc({
     ipcMain,
     runtime: modelRuntime,
+    service: analysisService,
+    repository,
     isTrustedSender: (event) => isTrustedApplicationFrame(event, applicationWindow, rendererUrl),
   });
   createWindow();

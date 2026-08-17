@@ -148,13 +148,19 @@ export class AnalysisService {
     this.#options = options;
   }
 
-  async analyze(videoKey: string, signal: AbortSignal): Promise<VideoAnalysis> {
+  async analyze(
+    videoKey: string,
+    signal: AbortSignal,
+    onPhase?: (phase: "transcribing" | "analyzing") => void,
+    workflowTaskId?: string,
+  ): Promise<VideoAnalysis> {
     throwIfAborted(signal);
     const video = this.#options.repository.findVideoByStableKey(videoKey);
     if (video === null) throw new VideoNotFoundError("Video does not exist for the exact stable key");
 
     throwIfAborted(signal);
-    const taskId = (this.#options.createId ?? randomUUID)();
+    const taskId = workflowTaskId ?? (this.#options.createId ?? randomUUID)();
+    onPhase?.("transcribing");
     const resolvedSource = this.#options.transcriptSourceResolver === undefined
       ? null
       : await this.#options.transcriptSourceResolver.resolve(video, signal);
@@ -177,6 +183,7 @@ export class AnalysisService {
         }, signal);
     throwIfAborted(signal);
 
+    onPhase?.("analyzing");
     let generated = await this.#options.modelRuntime.generate({
       taskId,
       model: this.#options.modelIdentifier,

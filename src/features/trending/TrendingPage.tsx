@@ -5,6 +5,7 @@ import type { TrendingSnapshot } from "../../services/trending-service";
 import { TrendingControls } from "./TrendingControls";
 import { TopicCard } from "./TopicCard";
 import { TrendingVideoCard } from "./TrendingVideoCard";
+import { AnalysisPage } from "../analysis/AnalysisPage";
 
 interface TrendingPageProps {
   onSearchTopic(topic: string): void;
@@ -172,12 +173,7 @@ export function TrendingPage({ onSearchTopic, currentSearchJobId }: TrendingPage
   }, [bridge, jobId]);
 
   if (analysisTarget !== null) {
-    return <section className="analysis-handoff" aria-label="视频拆解准备">
-      <button className="secondary-button" type="button" onClick={() => setAnalysisTarget(null)}>返回热门发现</button>
-      <h2>视频拆解准备</h2>
-      <p>已把这条热门视频交给本地分析流程。AI 拆解将在后续阶段接入。</p>
-      <div className="analysis-handoff__record"><span>热门第 {analysisTarget.rank} 名 · 热度 {(analysisTarget.heatScore * 100).toFixed(1)}</span><strong>{analysisTarget.title}</strong><span>{analysisTarget.authorName}</span><a href={analysisTarget.canonicalUrl} target="_blank" rel="noreferrer">查看待拆解原视频</a></div>
-    </section>;
+    return <AnalysisPage video={analysisTarget} backLabel="返回热门发现" onBack={() => setAnalysisTarget(null)} />;
   }
 
   const visibleTopics = snapshot?.topics.slice(0, limit) ?? [];

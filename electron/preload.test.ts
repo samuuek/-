@@ -1,8 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RadarApi } from "../src/types/radar-api";
 
-type AnalysisGenerateResult = Awaited<ReturnType<NonNullable<RadarApi["analysis"]>["generate"]>>;
-
 const exposeInMainWorld = vi.fn();
 const invoke = vi.fn();
 const on = vi.fn();
@@ -45,32 +43,34 @@ describe("preload trending bridge", () => {
     expect(removeListener).toHaveBeenCalledWith("radar:trending:progress", handler);
   });
 
-  it("exposes the bounded local analysis invoke bridge", async () => {
+  it("exposes the bounded local analysis workflow bridge and removable progress listener", async () => {
     const api = exposeInMainWorld.mock.calls[0][1];
-    const request = { taskId: "00000000-0000-4000-8000-000000000001", model: "qwen2.5:3b", prompt: "analyze" };
+    const taskId = "00000000-0000-4000-8000-000000000001";
+    const analysisId = "00000000-0000-4000-8000-000000000002";
+    const videoKey = "douyin:work-001";
     await api.analysis.health();
     await api.analysis.models();
-    await api.analysis.generate(request);
-    await api.analysis.cancel({ taskId: request.taskId });
+    await api.analysis.start(videoKey);
+    await api.analysis.cancel(taskId);
+    await api.analysis.retry(analysisId);
+    await api.analysis.status();
+    await api.analysis.history(videoKey);
+    const listener = vi.fn();
+    const remove = api.analysis.onProgress(listener);
+    const handler = on.mock.calls.at(-1)![1];
+    handler({}, { taskId, videoKey, phase: "preparing" });
+    remove();
 
     expect(invoke.mock.calls).toEqual([
       ["radar:analysis:health"],
       ["radar:analysis:models"],
-      ["radar:analysis:generate", request],
-      ["radar:analysis:cancel", { taskId: request.taskId }],
+      ["radar:analysis:start", videoKey],
+      ["radar:analysis:cancel", taskId],
+      ["radar:analysis:retry", analysisId],
+      ["radar:analysis:status"],
+      ["radar:analysis:history", videoKey],
     ]);
-  });
-
-  it("preserves the public shutting-down generation result", async () => {
-    const shuttingDown: AnalysisGenerateResult = { status: "shutting-down" };
-    invoke.mockResolvedValueOnce(shuttingDown);
-    const api = exposeInMainWorld.mock.calls[0][1] as RadarApi;
-    const result = await api.analysis?.generate({
-      taskId: "00000000-0000-4000-8000-000000000001",
-      model: "qwen2.5:3b",
-      prompt: "analyze",
-    });
-
-    expect(result).toEqual(shuttingDown);
+    expect(listener).toHaveBeenCalledWith({ taskId, videoKey, phase: "preparing" });
+    expect(removeListener).toHaveBeenCalledWith("radar:analysis:progress", handler);
   });
 });

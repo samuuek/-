@@ -34,8 +34,8 @@ test("discovers recent hot topics and videos and follows their safe actions", as
     await expect(page.getByRole("heading", { name: "近期热门灵感" })).toBeVisible();
 
     await page.getByRole("article", { name: /热门视频第 1 名/ }).getByRole("button", { name: "拆解视频" }).click();
-    await expect(page.getByRole("heading", { name: "视频拆解准备" })).toBeVisible();
-    await expect(page.getByText(/热门第 1 名/)).toBeVisible();
+    await expect(page.getByRole("region", { name: "视频拆解" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "打开原视频" })).toHaveAttribute("href", /^https:\/\/(www\.)?(douyin\.com|xiaohongshu\.com)\//);
   } finally {
     await quitElectronApp(app);
   }

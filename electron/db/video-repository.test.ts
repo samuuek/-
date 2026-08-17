@@ -155,6 +155,8 @@ describe("VideoRepository", () => {
       { id: "00000000-0000-4000-8000-000000000101", summary: "摘要" },
     ]);
     expect(new VideoRepository(reopened).findLatestAnalysis("douyin:video-001")?.id).toBe("00000000-0000-4000-8000-000000000102");
+    expect(new VideoRepository(reopened).findAnalysisById("00000000-0000-4000-8000-000000000101")?.analysis.summary).toBe("摘要");
+    expect(new VideoRepository(reopened).findAnalysisById("00000000-0000-4000-8000-000000000199")).toBeNull();
     reopened.close();
     rmSync(directory, { recursive: true, force: true });
   });

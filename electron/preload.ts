@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { RadarApi, SearchProgressEvent, TrendingProgressEvent } from "../src/types/radar-api";
+import type { AnalysisProgressEvent, RadarApi, SearchProgressEvent, TrendingProgressEvent } from "../src/types/radar-api";
 
 const SEARCH_CHANNELS = {
   start: "radar:search:start",
@@ -27,8 +27,12 @@ const TRENDING_CHANNELS = {
 const ANALYSIS_CHANNELS = {
   health: "radar:analysis:health",
   models: "radar:analysis:models",
-  generate: "radar:analysis:generate",
+  start: "radar:analysis:start",
   cancel: "radar:analysis:cancel",
+  retry: "radar:analysis:retry",
+  status: "radar:analysis:status",
+  history: "radar:analysis:history",
+  progress: "radar:analysis:progress",
 } as const;
 
 const radarApi: RadarApi = {
@@ -63,8 +67,16 @@ const radarApi: RadarApi = {
   analysis: {
     health: () => ipcRenderer.invoke(ANALYSIS_CHANNELS.health),
     models: () => ipcRenderer.invoke(ANALYSIS_CHANNELS.models),
-    generate: (request) => ipcRenderer.invoke(ANALYSIS_CHANNELS.generate, request),
-    cancel: (request) => ipcRenderer.invoke(ANALYSIS_CHANNELS.cancel, request),
+    start: (videoKey) => ipcRenderer.invoke(ANALYSIS_CHANNELS.start, videoKey),
+    cancel: (taskId) => ipcRenderer.invoke(ANALYSIS_CHANNELS.cancel, taskId),
+    retry: (analysisId) => ipcRenderer.invoke(ANALYSIS_CHANNELS.retry, analysisId),
+    status: () => ipcRenderer.invoke(ANALYSIS_CHANNELS.status),
+    history: (videoKey) => ipcRenderer.invoke(ANALYSIS_CHANNELS.history, videoKey),
+    onProgress: (listener) => {
+      const handler = (_event: Electron.IpcRendererEvent, progress: AnalysisProgressEvent) => listener(progress);
+      ipcRenderer.on(ANALYSIS_CHANNELS.progress, handler);
+      return () => ipcRenderer.removeListener(ANALYSIS_CHANNELS.progress, handler);
+    },
   },
 };
 

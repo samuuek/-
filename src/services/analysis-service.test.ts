@@ -137,6 +137,16 @@ describe("videoAnalysisSchema", () => {
   });
 });
 
+describe("AnalysisService task identity", () => {
+  it("uses the workflow task id for transcript and model boundaries", async () => {
+    const { service, fakeTranscriptService, modelRuntime } = harness();
+    const taskId = "00000000-0000-4000-8000-000000000099";
+    await service.analyze("douyin:video-001", new AbortController().signal, undefined, taskId);
+    expect(fakeTranscriptService.acquire).toHaveBeenCalledWith(expect.objectContaining({ taskId }), expect.any(AbortSignal));
+    expect(modelRuntime.generate).toHaveBeenCalledWith(expect.objectContaining({ taskId }), expect.any(AbortSignal));
+  });
+});
+
 describe("AnalysisService", () => {
   it("keeps recognized source text separate and persists only a validated full analysis", async () => {
     const { service, repository, fakeTranscriptService, modelRuntime } = harness();
