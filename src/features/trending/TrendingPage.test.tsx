@@ -2,9 +2,12 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { TrendingRequest } from "../../domain/trending";
 import type { TrendingSnapshot } from "../../services/trending-service";
 import type { TrendingStartResult } from "../../types/radar-api";
-import { TrendingPage } from "./TrendingPage";
+import { localDateBoundaryIso, TrendingPage } from "./TrendingPage";
+
+const defaultRequest = { scope: "all" as const, window: "7d" as const, startAt: null, endAt: null, limit: 5 as const };
 
 function snapshot(count = 10): TrendingSnapshot {
   const videos = Array.from({ length: count }, (_, index) => ({
@@ -61,9 +64,13 @@ function snapshot(count = 10): TrendingSnapshot {
 function installTrendingApi() {
   let listener: ((event: unknown) => void) | null = null;
   const trending = {
-    discover: vi.fn(async (_request: { limit: 5 | 10 | 20 }): Promise<TrendingStartResult> => ({ status: "started", jobId: "00000000-0000-4000-8000-000000000002" })),
+    discover: vi.fn(async (request: TrendingRequest): Promise<TrendingStartResult> => ({
+      status: "started",
+      jobId: "00000000-0000-4000-8000-000000000002",
+      request: { ...defaultRequest, limit: request.limit },
+    } as TrendingStartResult)),
     cancel: vi.fn(async () => ({ cancelled: true })),
-    latest: vi.fn(async (request: { limit: 5 | 10 | 20 }): Promise<TrendingSnapshot | null> => snapshot(request.limit)),
+    latest: vi.fn(async (request: TrendingRequest): Promise<TrendingSnapshot | null> => snapshot(request.limit)),
     onProgress: vi.fn((next: (event: unknown) => void) => { listener = next; return () => { listener = null; }; }),
   };
   Object.defineProperty(window, "radar", { configurable: true, value: { trending } });
@@ -72,6 +79,12 @@ function installTrendingApi() {
 
 describe("TrendingPage", () => {
   afterEach(cleanup);
+
+  it("converts custom local-day boundaries to ISO without assuming UTC", () => {
+    const chinaOffset = () => -480;
+    expect(localDateBoundaryIso("2026-08-10", false, chinaOffset)).toBe("2026-08-09T16:00:00.000Z");
+    expect(localDateBoundaryIso("2026-08-10", true, chinaOffset)).toBe("2026-08-10T15:59:59.999Z");
+  });
 
   it("loads the latest all-platform seven-day Top-5 snapshot into separate card sections", async () => {
     const { trending } = installTrendingApi();
@@ -105,10 +118,11 @@ describe("TrendingPage", () => {
     trending.discover.mockImplementation(async () => {
       emit({
         jobId: "00000000-0000-4000-8000-000000000002",
+        request: defaultRequest,
         progress: { platform: null, phase: "completed", collected: 5 },
         snapshot: snapshot(5),
       });
-      return { status: "started" as const, jobId: "00000000-0000-4000-8000-000000000002" };
+      return { status: "started" as const, jobId: "00000000-0000-4000-8000-000000000002", request: defaultRequest } as TrendingStartResult;
     });
     const user = userEvent.setup();
     render(<TrendingPage onSearchTopic={() => undefined} />);
@@ -123,7 +137,11 @@ describe("TrendingPage", () => {
   it("adopts a busy main-process job so it can receive progress and cancel it", async () => {
     const { trending } = installTrendingApi();
     trending.latest.mockResolvedValue(null);
-    trending.discover.mockResolvedValue({ status: "busy", activeJobId: "00000000-0000-4000-8000-000000000099" });
+    trending.discover.mockResolvedValue({
+      status: "busy",
+      activeJobId: "00000000-0000-4000-8000-000000000099",
+      request: defaultRequest,
+    } as TrendingStartResult);
     const user = userEvent.setup();
     render(<TrendingPage onSearchTopic={() => undefined} />);
     await waitFor(() => expect(trending.latest).toHaveBeenCalled());
@@ -132,6 +150,43 @@ describe("TrendingPage", () => {
     await user.click(screen.getByRole("button", { name: "取消刷新" }));
 
     expect(trending.cancel).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000099");
+  });
+
+  it("does not adopt a busy job for different filters and adopts it after switching to the exact request", async () => {
+    const { trending } = installTrendingApi();
+    trending.latest.mockResolvedValue(null);
+    trending.discover.mockResolvedValue({
+      status: "busy",
+      activeJobId: "00000000-0000-4000-8000-000000000098",
+      request: { scope: "douyin", window: "7d", startAt: null, endAt: null, limit: 5 },
+    } as TrendingStartResult);
+    const user = userEvent.setup();
+    render(<TrendingPage onSearchTopic={() => undefined} />);
+    await waitFor(() => expect(trending.latest).toHaveBeenCalled());
+
+    await user.click(screen.getByRole("button", { name: "刷新热门" }));
+    expect(screen.getByRole("button", { name: "刷新热门" })).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("其他条件");
+    expect(trending.cancel).not.toHaveBeenCalled();
+
+    await user.selectOptions(screen.getByLabelText("热门范围"), "douyin");
+    await user.click(screen.getByRole("button", { name: "刷新热门" }));
+    await user.click(screen.getByRole("button", { name: "取消刷新" }));
+    expect(trending.cancel).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000098");
+  });
+
+  it("freezes the current-topic search job while an active discovery finishes", async () => {
+    const { trending } = installTrendingApi();
+    trending.latest.mockResolvedValue(null);
+    const user = userEvent.setup();
+    const view = render(<TrendingPage currentSearchJobId="search-A" onSearchTopic={() => undefined} />);
+    await waitFor(() => expect(trending.latest).toHaveBeenCalled());
+    await user.selectOptions(screen.getByLabelText("热门范围"), "current-topic");
+    await user.click(screen.getByRole("button", { name: "刷新热门" }));
+
+    view.rerender(<TrendingPage currentSearchJobId="search-B" onSearchTopic={() => undefined} />);
+
+    expect(trending.latest.mock.calls.some(([candidate]) => candidate.searchJobId === "search-B")).toBe(false);
   });
 
   it("validates both custom dates and their order before discovery", async () => {

@@ -81,12 +81,13 @@ export interface RadarApi {
 }
 
 export type TrendingStartResult =
-  | { status: "started"; jobId: string }
-  | { status: "busy"; activeJobId: string }
+  | { status: "started"; jobId: string; request: TrendingRequest }
+  | { status: "busy"; activeJobId: string; request: TrendingRequest }
   | { status: "shutting-down" };
 
 export interface TrendingProgressEvent {
   jobId: string;
+  request: TrendingRequest;
   progress: TrendingProgress;
   snapshot: TrendingSnapshot | null;
   error?: "discovery-failed";

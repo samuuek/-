@@ -3,6 +3,7 @@ import type { IpcMain, IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
 
 import type { TrendingRepository } from "../db/trending-repository";
+import type { TrendingRequest } from "../../src/domain/trending";
 import { parseTrendingRequest, type TrendingProgress, type TrendingService, type TrendingSnapshot } from "../../src/services/trending-service";
 
 export const TRENDING_CHANNELS = {
@@ -31,7 +32,7 @@ export interface TrendingIpcLifecycle {
 }
 
 export function registerTrendingIpc({ ipcMain, service, repository, isTrustedSender }: RegisterTrendingIpcOptions): TrendingIpcLifecycle {
-  let active: { jobId: string; controller: AbortController; completion: Promise<void> } | null = null;
+  let active: { jobId: string; request: TrendingRequest; controller: AbortController; completion: Promise<void> } | null = null;
   let shuttingDown = false;
   let shutdownPromise: Promise<void> | null = null;
   const assertTrusted = (event: IpcMainInvokeEvent) => {
@@ -42,19 +43,20 @@ export function registerTrendingIpc({ ipcMain, service, repository, isTrustedSen
     try { event.sender.send(TRENDING_CHANNELS.progress, payload); } catch { /* renderer may close while work is persisted */ }
   };
 
-  const run = (event: IpcMainInvokeEvent, jobId: string, request: unknown, controller: AbortController): Promise<void> => {
+  const run = (event: IpcMainInvokeEvent, jobId: string, request: TrendingRequest, controller: AbortController): Promise<void> => {
     let latestProgress: TrendingProgress = { platform: null, phase: "discovering", collected: 0 };
     return service.discover(request, controller.signal, (progress) => {
       latestProgress = progress;
-      notify(event, { jobId, progress, snapshot: null });
+      notify(event, { jobId, request, progress, snapshot: null });
     }).then((snapshot: TrendingSnapshot) => {
       notify(event, {
         jobId,
+        request,
         progress: { platform: snapshot.pausedPlatform, phase: snapshot.status === "completed" ? "completed" : snapshot.status, collected: snapshot.candidateInputs.length },
         snapshot,
       });
     }).catch(() => {
-      notify(event, { jobId, progress: latestProgress, snapshot: null, error: "discovery-failed" });
+      notify(event, { jobId, request, progress: latestProgress, snapshot: null, error: "discovery-failed" });
     }).finally(() => {
       if (active?.jobId === jobId) active = null;
     });
@@ -64,13 +66,13 @@ export function registerTrendingIpc({ ipcMain, service, repository, isTrustedSen
     assertTrusted(event);
     const request = parseTrendingRequest(rawRequest);
     if (shuttingDown) return { status: "shutting-down" as const };
-    if (active !== null) return { status: "busy" as const, activeJobId: active.jobId };
+    if (active !== null) return { status: "busy" as const, activeJobId: active.jobId, request: active.request };
     const jobId = randomUUID();
     const controller = new AbortController();
-    const next = { jobId, controller, completion: Promise.resolve() };
+    const next = { jobId, request, controller, completion: Promise.resolve() };
     active = next;
     next.completion = run(event, jobId, request, controller);
-    return { status: "started" as const, jobId };
+    return { status: "started" as const, jobId, request };
   });
 
   ipcMain.handle(TRENDING_CHANNELS.cancel, (event, rawJobId: unknown) => {

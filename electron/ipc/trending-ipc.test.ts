@@ -40,8 +40,8 @@ describe("trending IPC", () => {
     const started = await invoke(TRENDING_CHANNELS.discover, request) as { status: string; jobId: string };
     expect(started.status).toBe("started");
     await lifecycle.waitForIdle();
-    expect(sender.send).toHaveBeenCalledWith(TRENDING_CHANNELS.progress, expect.objectContaining({ jobId: started.jobId, snapshot: null }));
-    expect(sender.send).toHaveBeenLastCalledWith(TRENDING_CHANNELS.progress, { jobId: started.jobId, progress: { platform: null, phase: "completed", collected: 0 }, snapshot });
+    expect(sender.send).toHaveBeenCalledWith(TRENDING_CHANNELS.progress, expect.objectContaining({ jobId: started.jobId, request, snapshot: null }));
+    expect(sender.send).toHaveBeenLastCalledWith(TRENDING_CHANNELS.progress, { jobId: started.jobId, request, progress: { platform: null, phase: "completed", collected: 0 }, snapshot });
   });
 
   it("returns busy, supports matching cancellation, and drains on shutdown", async () => {
@@ -54,13 +54,38 @@ describe("trending IPC", () => {
       return { ...snapshot, status: "cancelled" };
     });
     const started = await invoke(TRENDING_CHANNELS.discover, request) as { jobId: string };
-    expect(await invoke(TRENDING_CHANNELS.discover, request)).toEqual({ status: "busy", activeJobId: started.jobId });
+    expect(await invoke(TRENDING_CHANNELS.discover, { ...request, scope: "douyin" })).toEqual({ status: "busy", activeJobId: started.jobId, request });
     expect(await invoke(TRENDING_CHANNELS.cancel, "00000000-0000-4000-8000-000000000099")).toEqual({ cancelled: false });
     expect(await invoke(TRENDING_CHANNELS.cancel, started.jobId)).toEqual({ cancelled: true });
     const shutdown = lifecycle.shutdown();
     release(snapshot);
     await shutdown;
     expect(await invoke(TRENDING_CHANNELS.discover, request)).toEqual({ status: "shutting-down" });
+  });
+
+  it("freezes the normalized active request including its current-topic search job", async () => {
+    let release!: (value: TrendingSnapshot) => void;
+    const pending = new Promise<TrendingSnapshot>((resolve) => { release = resolve; });
+    const { invoke, discover, lifecycle } = harness();
+    discover.mockImplementation(async () => pending);
+    const original = {
+      scope: "current-topic",
+      window: "7d",
+      startAt: null,
+      endAt: null,
+      limit: 5,
+      searchJobId: "search-A",
+    };
+    const started = await invoke(TRENDING_CHANNELS.discover, original) as { jobId: string };
+    original.searchJobId = "search-B";
+
+    expect(await invoke(TRENDING_CHANNELS.discover, request)).toEqual({
+      status: "busy",
+      activeJobId: started.jobId,
+      request: { ...original, searchJobId: "search-A" },
+    });
+    release(snapshot);
+    await lifecycle.waitForIdle();
   });
 
   it("validates and returns the latest matching snapshot", async () => {

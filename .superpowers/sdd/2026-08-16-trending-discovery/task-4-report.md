@@ -44,3 +44,13 @@ Live Douyin/Xiaohongshu selector calibration, authenticated `limit=3` smoke test
 - A newly mounted renderer that receives `busy` adopts the main process `activeJobId`, enters running state, replays any buffered terminal event, and exposes cancellation instead of remaining stuck on stale data.
 - RED tests reproduced both the navigation/remount loss and busy-job non-adoption before the fix.
 - Final Electron E2E: all 3 workflows passed together in 16.0 seconds; each workflow also passed in isolation while diagnosing an intermittent Playwright worker-teardown delay.
+
+## Review fix round 2 — request-bound active jobs
+
+- Custom ranges now convert local start/end-of-day boundaries to ISO instants instead of treating local calendar dates as UTC. A pure offset-injected UTC+8 regression covers both boundaries.
+- Main-process active jobs retain the normalized request and return it with started, busy, progress, terminal, and error messages. Mutating the renderer's original request cannot alter the active job context.
+- The renderer accepts progress and busy-job adoption only for an exact request match. A current-topic run retains the search job ID that launched it even if a newer search starts while the trending page is hidden.
+- A mismatched busy job remains unadopted and cannot overwrite the visible snapshot; the status tells the user to restore the original filters to adopt/cancel it or wait for completion.
+- App-level navigation coverage exercises search A → current-topic discovery → search B → return/terminal A, in addition to focused IPC and page regressions.
+- Live three-record smoke remains `NEEDS_USER_LOGIN`: it starts the public `limit=5` iterator, actively returns after three records, and checks cleanup. It does not add a private `limit=3` schema value, and no real external run is claimed.
+- Pre-integration verification: focused IPC/UI/App 21/21 passed; the full suite passed 496 business tests and failed only the compiled-database test whose nested build was blocked by the concurrent untracked local-model module awaiting its shared API types. Standalone typecheck/build reported the same four `LocalModelSettings` integration errors. Runtime/E2E are deferred until that parallel module reconnects its shared types; this round does not claim those gates yet.
