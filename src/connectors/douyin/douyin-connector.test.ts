@@ -605,6 +605,7 @@ describe("DouyinConnector", () => {
     ["split Chinese unsupported wording", "页面", "不存在完美方案 搜索 视频 作者"],
     ["plural unsupported pages wording", "", "UNSUPPORTED PAGES EXPLAINED 搜索 视频 作者"],
     ["embedded English verification wording", "", "REVERIFY YOU ARE HUMANIZED LANGUAGE 搜索 视频 作者"],
+    ["Chinese verification-code tutorial", "验证码 搜索结果", "验证码 识别技巧 搜索 视频 作者 点赞"],
   ])("collects ordinary %s without polling or a typed pause", async (_caseName, title, text) => {
     let polls = 0;
     const page = fakePage({ title, text });

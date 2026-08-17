@@ -121,6 +121,24 @@ describe("detectPageState", () => {
       "verification",
     ],
     [
+      "a contextual Chinese verification-code challenge",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "",
+        text: "请输入验证码后继续访问",
+      },
+      "verification",
+    ],
+    [
+      "a captcha challenge route marker",
+      {
+        url: "https://www.xiaohongshu.com/captcha/challenge",
+        title: "咖啡搜索结果",
+        text: "咖啡 笔记 作者 点赞",
+      },
+      "verification",
+    ],
+    [
       "an empty result page",
       {
         url: "https://www.douyin.com/search/coffee",
@@ -207,6 +225,51 @@ describe("detectPageState", () => {
         url: "https://www.douyin.com/search/coffee",
         title: "",
         text: "请完成验证后续教程 搜索 视频 作者",
+      },
+      "content",
+    ],
+    [
+      "does not classify a Chinese verification-code tutorial as a challenge",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "验证码 搜索结果",
+        text: "验证码 识别技巧 视频 作者 点赞",
+      },
+      "content",
+    ],
+    [
+      "does not classify an English captcha tutorial as a challenge",
+      {
+        url: "https://www.xiaohongshu.com/search_result?keyword=captcha",
+        title: "CAPTCHA tutorial search results",
+        text: "CAPTCHA recognition tutorial 搜索 笔记 作者 点赞",
+      },
+      "content",
+    ],
+    [
+      "normalizes full-width captcha text without losing tutorial context",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "ＣＡＰＴＣＨＡ教程 搜索结果",
+        text: "视频 作者 点赞",
+      },
+      "content",
+    ],
+    [
+      "does not join title and body into a verification-code challenge",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "请输入验证",
+        text: "码后继续 搜索 视频 作者",
+      },
+      "content",
+    ],
+    [
+      "keeps captcha token boundaries inside ordinary words",
+      {
+        url: "https://www.douyin.com/search/coffee",
+        title: "",
+        text: "SCAPTCHA tutorial 搜索 视频 作者",
       },
       "content",
     ],

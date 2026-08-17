@@ -9,11 +9,13 @@ export interface PageStateInput {
 const TOKEN_START = "(?:^|[^\\p{L}\\p{N}_])";
 const TOKEN_END = "(?:$|[^\\p{L}\\p{N}_])";
 const SYSTEM_CONTINUATION = "(?:(?:才\\s*能\\s*)?继\\s*续(?:\\s*(?:浏\\s*览|访\\s*问))?|查\\s*看|浏\\s*览|使\\s*用)";
-const CHINESE_VERIFICATION_SIGNAL = `(?:(?:请\\s*完\\s*成\\s*验\\s*证|安\\s*全\\s*验\\s*证)(?:\\s*后\\s*${SYSTEM_CONTINUATION})?|验\\s*证\\s*码)`;
+const CHINESE_VERIFICATION_CODE_SIGNAL = `(?:请\\s*(?:输\\s*入|填\\s*写)\\s*验\\s*证\\s*码(?:\\s*后\\s*${SYSTEM_CONTINUATION})?|验\\s*证\\s*码\\s*(?:错\\s*误|已\\s*过\\s*期))`;
+const CHINESE_VERIFICATION_SIGNAL = `(?:(?:请\\s*完\\s*成\\s*验\\s*证|安\\s*全\\s*验\\s*证)(?:\\s*后\\s*${SYSTEM_CONTINUATION})?|${CHINESE_VERIFICATION_CODE_SIGNAL})`;
 const CHINESE_LOGIN_SIGNAL = `(?:请\\s*(?:先\\s*)?登\\s*录|扫\\s*码\\s*登\\s*录|登\\s*录)\\s*后\\s*${SYSTEM_CONTINUATION}`;
+const ENGLISH_CAPTCHA_SIGNAL = `(?:(?:complete|solve|enter)\\s+(?:the\\s+)?captcha|captcha\\s+(?:challenge|required))`;
 
 const VERIFICATION_SIGNAL = new RegExp(
-  `${TOKEN_START}(?:${CHINESE_VERIFICATION_SIGNAL}|captcha|verify\\s+you\\s+are\\s+human|human\\s+verification)${TOKEN_END}`,
+  `${TOKEN_START}(?:${CHINESE_VERIFICATION_SIGNAL}|${ENGLISH_CAPTCHA_SIGNAL}|verify\\s+you\\s+are\\s+human|human\\s+verification)${TOKEN_END}`,
   "u",
 );
 const LOGGED_OUT_SIGNAL = new RegExp(

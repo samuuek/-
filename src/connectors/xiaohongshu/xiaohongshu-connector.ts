@@ -162,7 +162,7 @@ interface PageAssessment {
 interface XiaohongshuCardCollection {
   records: VideoRecord[];
   sawInvalidCard: boolean;
-  sawValidCard: boolean;
+  sawTraversableCard: boolean;
   replayAdvanced: boolean;
 }
 
@@ -270,7 +270,7 @@ export class XiaohongshuConnector implements PlatformConnector {
       let pending: XiaohongshuCardCollection = {
         records: [],
         sawInvalidCard: false,
-        sawValidCard: false,
+        sawTraversableCard: false,
         replayAdvanced: false,
       };
       let initialPolls = 0;
@@ -283,7 +283,7 @@ export class XiaohongshuConnector implements PlatformConnector {
         if (initialAssessment.state === "content") {
           pending = await this.collectNewRecords(cards, seen, replayEncountered, remainingLimit, signal);
           sawInvalidInitialCard ||= pending.sawInvalidCard;
-          if (pending.sawValidCard) break;
+          if (pending.sawTraversableCard) break;
         }
         if (initialPolls >= this.initialPollAttempts) {
           if (initialAssessment.state === "unsupported") {
@@ -320,7 +320,7 @@ export class XiaohongshuConnector implements PlatformConnector {
         );
         scrollAdvances += 1;
 
-        pending = { records: [], sawInvalidCard: false, sawValidCard: false, replayAdvanced: false };
+        pending = { records: [], sawInvalidCard: false, sawTraversableCard: false, replayAdvanced: false };
         let replayAdvanced = false;
         for (let attempt = 0; attempt < this.postAdvancePollAttempts; attempt += 1) {
           const nextState = await readPageState(page, signal);
@@ -386,7 +386,7 @@ export class XiaohongshuConnector implements PlatformConnector {
   ): Promise<XiaohongshuCardCollection> {
     const records: VideoRecord[] = [];
     let sawInvalidCard = false;
-    let sawValidCard = false;
+    let sawTraversableCard = false;
     let replayAdvanced = false;
     const count = await awaitAbortable(() => cards.count(), signal);
     throwIfAborted(signal);
@@ -398,10 +398,18 @@ export class XiaohongshuConnector implements PlatformConnector {
       let record: VideoRecord;
       try {
         const snapshot = await awaitAbortable(() => card.evaluate(snapshotXiaohongshuSearchCard), signal);
-        if (classifyXiaohongshuContentType(snapshot.contentTypeMarker, snapshot.hasVideoEvidence) !== "video") {
+        const contentType = classifyXiaohongshuContentType(snapshot.contentTypeMarker, snapshot.hasVideoEvidence);
+        if (contentType === null) continue;
+        record = parseXiaohongshuSearchCard(snapshot, { now: this.now() });
+        if (contentType !== "video") {
+          sawTraversableCard = true;
+          const traversalKey = xiaohongshuVideoStableKey(record);
+          if (!replayEncountered.has(traversalKey)) {
+            replayEncountered.add(traversalKey);
+            replayAdvanced = true;
+          }
           continue;
         }
-        record = parseXiaohongshuSearchCard(snapshot, { now: this.now() });
       } catch (error) {
         if (error instanceof XiaohongshuCardParseError) {
           sawInvalidCard = true;
@@ -410,7 +418,7 @@ export class XiaohongshuConnector implements PlatformConnector {
         throw error;
       }
       const key = xiaohongshuVideoStableKey(record);
-      sawValidCard = true;
+      sawTraversableCard = true;
       if (!replayEncountered.has(key)) {
         replayEncountered.add(key);
         replayAdvanced = true;
@@ -419,6 +427,6 @@ export class XiaohongshuConnector implements PlatformConnector {
       seen.add(key);
       records.push(record);
     }
-    return { records, sawInvalidCard, sawValidCard, replayAdvanced };
+    return { records, sawInvalidCard, sawTraversableCard, replayAdvanced };
   }
 }

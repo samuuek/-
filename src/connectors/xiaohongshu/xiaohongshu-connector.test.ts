@@ -341,6 +341,67 @@ describe("XiaohongshuConnector", () => {
     expect(records.every((record) => record.contentType === "video")).toBe(true);
   });
 
+  it("uses an explicit non-video first screen as traversal progress and finds a video after scrolling", async () => {
+    const [video, image] = fixtureCards();
+    const page = fakePage({ cards: [image!, video!], initialCardCount: 1 });
+    const policy = new BrowserPolicy({ random: () => 0 });
+    vi.spyOn(policy, "waitBeforeNext").mockResolvedValue(1_800);
+    const { connector } = harness(page, policy, {
+      initialPollAttempts: 1,
+      postAdvancePollAttempts: 1,
+      pollForProgress: async () => undefined,
+    });
+
+    const records = await collect(connector, {
+      ...request,
+      filters: { ...request.filters, perPlatformLimit: 1 },
+    });
+
+    expect(records.map((record) => record.platformVideoId)).toEqual(["64f1234567890abcdeffedc1"]);
+    expect(records.every((record) => record.contentType === "video")).toBe(true);
+    expect(page._scrollCount()).toBe(1);
+  });
+
+  it("ends an all-non-video feed normally after bounded no-progress scrolling", async () => {
+    const [, image] = fixtureCards();
+    const page = fakePage({ cards: [image!] });
+    const policy = new BrowserPolicy({ random: () => 0 });
+    vi.spyOn(policy, "waitBeforeNext").mockResolvedValue(1_800);
+    const { connector } = harness(page, policy, {
+      initialPollAttempts: 1,
+      postAdvancePollAttempts: 1,
+      pollForProgress: async () => undefined,
+    });
+
+    await expect(collect(connector, {
+      ...request,
+      filters: { ...request.filters, perPlatformLimit: 1 },
+    })).resolves.toEqual([]);
+    expect(page._scrollCount()).toBe(2);
+    expect(page.close).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a malformed video card on the fixed selector-drift path", async () => {
+    const [video] = fixtureCards();
+    const malformed = video!.cloneNode(true) as Element;
+    malformed.querySelector('[data-field="note-link"]')?.remove();
+    const page = fakePage({ cards: [malformed] });
+    const { connector } = harness(page, new BrowserPolicy({ random: () => 0 }), {
+      initialPollAttempts: 1,
+      pollForProgress: async () => undefined,
+    });
+
+    await expect(collect(connector, {
+      ...request,
+      filters: { ...request.filters, perPlatformLimit: 1 },
+    })).rejects.toMatchObject({
+      name: "ConnectorPauseError",
+      reason: "unsupported-page",
+      diagnostic: "xiaohongshu-search-no-valid-card",
+    });
+    expect(page._scrollCount()).toBe(0);
+  });
+
   it("skips an explicit non-video placeholder before validating video-only fields", async () => {
     const [video, image, evidenceVideo] = fixtureCards();
     const incompleteImage = image!.cloneNode(true) as Element;
@@ -370,6 +431,22 @@ describe("XiaohongshuConnector", () => {
       expect(sessionManager.retainRecoveryPage).not.toHaveBeenCalled();
       expect(page.close).toHaveBeenCalledOnce();
     }
+  });
+
+  it("collects an ordinary captcha tutorial without treating it as a verification challenge", async () => {
+    let polls = 0;
+    const page = fakePage({
+      title: "CAPTCHA tutorial search results",
+      text: "CAPTCHA recognition tutorial 搜索 笔记 作者 点赞",
+    });
+    const { connector, sessionManager } = harness(page, new BrowserPolicy({ random: () => 0 }), {
+      pollForProgress: async () => { polls += 1; },
+    });
+
+    await expect(collect(connector)).resolves.toHaveLength(2);
+    expect(polls).toBe(0);
+    expect(sessionManager.retainRecoveryPage).not.toHaveBeenCalled();
+    expect(page.close).toHaveBeenCalledOnce();
   });
 
   it("preserves a typed page-state pause when temporary page cleanup also fails", async () => {
