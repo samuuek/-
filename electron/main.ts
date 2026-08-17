@@ -1,4 +1,5 @@
 import { app, BrowserWindow, ipcMain, safeStorage } from "electron";
+import { access } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { openDatabase } from "./db/database";
@@ -30,6 +31,8 @@ import type { TrendingConnector } from "../src/connectors/trending-connector";
 import { DouyinTrendingConnector } from "../src/connectors/douyin/douyin-trending";
 import { XiaohongshuTrendingConnector } from "../src/connectors/xiaohongshu/xiaohongshu-trending";
 import { TrendingService } from "../src/services/trending-service";
+import { ModelRuntime } from "./ai/model-runtime";
+import { registerAnalysisIpc } from "./ipc/analysis-ipc";
 
 const useMockConnectors = process.argv.includes("--mock-connectors");
 type RuntimeSessionManager = Pick<
@@ -184,6 +187,23 @@ void app.whenReady().then(() => {
     ipcMain,
     service: trendingService,
     repository: trendingRepository,
+    isTrustedSender: (event) => isTrustedApplicationFrame(event, applicationWindow, rendererUrl),
+  });
+  const modelRuntime = new ModelRuntime({
+    endpoint: "http://127.0.0.1:11434",
+    storageDirectory: path.join(app.getPath("home"), ".ollama", "models"),
+    isInstalled: async () => {
+      try {
+        await access(path.join(process.env.LOCALAPPDATA ?? app.getPath("home"), "Programs", "Ollama", "ollama.exe"));
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  });
+  registerAnalysisIpc({
+    ipcMain,
+    runtime: modelRuntime,
     isTrustedSender: (event) => isTrustedApplicationFrame(event, applicationWindow, rendererUrl),
   });
   createWindow();

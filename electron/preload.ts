@@ -24,6 +24,13 @@ const TRENDING_CHANNELS = {
   progress: "radar:trending:progress",
 } as const;
 
+const ANALYSIS_CHANNELS = {
+  health: "radar:analysis:health",
+  models: "radar:analysis:models",
+  generate: "radar:analysis:generate",
+  cancel: "radar:analysis:cancel",
+} as const;
+
 const radarApi: RadarApi = {
   accounts: {
     getStatus: (platform) => ipcRenderer.invoke(ACCOUNT_CHANNELS.getStatus, platform),
@@ -52,6 +59,12 @@ const radarApi: RadarApi = {
       ipcRenderer.on(TRENDING_CHANNELS.progress, handler);
       return () => ipcRenderer.removeListener(TRENDING_CHANNELS.progress, handler);
     },
+  },
+  analysis: {
+    health: () => ipcRenderer.invoke(ANALYSIS_CHANNELS.health),
+    models: () => ipcRenderer.invoke(ANALYSIS_CHANNELS.models),
+    generate: (request) => ipcRenderer.invoke(ANALYSIS_CHANNELS.generate, request),
+    cancel: (request) => ipcRenderer.invoke(ANALYSIS_CHANNELS.cancel, request),
   },
 };
 

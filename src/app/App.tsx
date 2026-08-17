@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { SearchPage } from "../features/search/SearchPage";
 import { PlatformAccounts } from "../features/settings/PlatformAccounts";
+import { LocalModelSettings } from "../features/settings/LocalModelSettings";
 import { TrendingPage } from "../features/trending/TrendingPage";
 
 const navigationItems = [
@@ -46,7 +47,7 @@ export function App() {
         </div>
         {page !== "trending" && (page === "search"
           ? <SearchPage initialSearchText={searchSeed} onSearchJobStarted={setCurrentSearchJobId} />
-          : <PlatformAccounts />)}
+          : <div className="settings-page"><PlatformAccounts /><LocalModelSettings /></div>)}
       </main>
     </div>
   );

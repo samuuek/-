@@ -12,6 +12,18 @@ import type { TrendingProgress, TrendingSnapshot } from "../services/trending-se
 
 export type AccountStatus = "logged-out" | "authenticated" | "expired" | "verification-required";
 export type PlatformAccountStatuses = Record<Platform, AccountStatus>;
+export type ModelStatus = "not-installed" | "stopped" | "ready" | "error";
+
+export interface LocalModelInfo {
+  name: string;
+  estimatedSizeBytes: number;
+  modifiedAt: string | null;
+}
+
+export interface LocalModelHealth {
+  status: { state: ModelStatus; selectedModel: string };
+  configuration: { endpoint: string; selectedModel: string; storageDirectory: string };
+}
 
 export interface ResultPageQuery {
   jobId?: string;
@@ -77,6 +89,15 @@ export interface RadarApi {
     cancel(jobId: string): Promise<{ cancelled: boolean }>;
     latest(request: TrendingRequest): Promise<TrendingSnapshot | null>;
     onProgress(listener: (event: TrendingProgressEvent) => void): () => void;
+  };
+  analysis?: {
+    health(): Promise<LocalModelHealth>;
+    models(): Promise<LocalModelInfo[]>;
+    generate(request: { taskId: string; model: string; prompt: string }): Promise<
+      | { status: "completed"; result: { model: string; response: string } }
+      | { status: "busy"; activeTaskId: string }
+    >;
+    cancel(request: { taskId: string }): Promise<{ cancelled: boolean }>;
   };
 }
 

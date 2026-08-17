@@ -41,4 +41,20 @@ describe("preload trending bridge", () => {
     expect(listener).toHaveBeenCalledWith({ jobId: "job", progress: {}, snapshot: null });
     expect(removeListener).toHaveBeenCalledWith("radar:trending:progress", handler);
   });
+
+  it("exposes the bounded local analysis invoke bridge", async () => {
+    const api = exposeInMainWorld.mock.calls[0][1];
+    const request = { taskId: "00000000-0000-4000-8000-000000000001", model: "qwen2.5:3b", prompt: "analyze" };
+    await api.analysis.health();
+    await api.analysis.models();
+    await api.analysis.generate(request);
+    await api.analysis.cancel({ taskId: request.taskId });
+
+    expect(invoke.mock.calls).toEqual([
+      ["radar:analysis:health"],
+      ["radar:analysis:models"],
+      ["radar:analysis:generate", request],
+      ["radar:analysis:cancel", { taskId: request.taskId }],
+    ]);
+  });
 });

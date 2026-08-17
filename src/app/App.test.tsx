@@ -35,6 +35,44 @@ describe("App", () => {
     expect(screen.getByLabelText("主题或 #话题")).toBeVisible();
   });
 
+  it("shows platform accounts and local model status together on settings", async () => {
+    Object.defineProperty(window, "radar", {
+      configurable: true,
+      value: {
+        search: {
+          start: vi.fn(),
+          resume: vi.fn(),
+          openRecoveryWindow: vi.fn(),
+          cancel: vi.fn(),
+          getLatestRecovery: vi.fn(async () => null),
+          listResults: vi.fn(async () => ({ items: [], total: 0 })),
+          onProgress: vi.fn(() => () => undefined),
+        },
+        accounts: {
+          getStatus: vi.fn(async () => "logged-out"),
+          openLogin: vi.fn(),
+          clearSession: vi.fn(),
+        },
+        analysis: {
+          health: vi.fn(async () => ({
+            status: { state: "ready", selectedModel: "qwen2.5:3b" },
+            configuration: { endpoint: "http://127.0.0.1:11434", selectedModel: "qwen2.5:3b", storageDirectory: "models" },
+          })),
+          models: vi.fn(async () => []),
+          generate: vi.fn(),
+          cancel: vi.fn(),
+        },
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole("link", { name: "平台与模型设置" }));
+
+    expect(screen.getByRole("heading", { name: "平台账号" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "本地模型" })).toBeVisible();
+  });
+
   it("takes a trending topic into search with its hashtag prefilled", async () => {
     const snapshot = {
       id: "00000000-0000-4000-8000-000000000001",
