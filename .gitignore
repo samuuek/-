@@ -3,6 +3,7 @@
 node_modules/
 dist/
 release/
+release-e2e/
 test-results/
 playwright-report/
 *.log

@@ -21,6 +21,10 @@ describe("Windows packaging configuration", () => {
     expect(configuration).toMatch(/^npmRebuild:\s*false/m);
     expect(configuration).toMatch(/^electronDist:\s*node_modules\/electron\/dist/m);
     expect(configuration).toContain('- "!dist/e2e/**/*"');
+    expect(configuration).toMatch(/extraMetadata:[\s\S]*main:\s*dist\/electron\/main-production\.js/);
+    for (const excluded of ["*.test.js", "*.spec.js", "fixtures", "*.map", "mock-"]) {
+      expect(configuration, `release config must exclude ${excluded}`).toContain(excluded);
+    }
     const verifier = read("scripts", "verify-package.mjs");
     expect(verifier).toContain('"prebuilds", "win32-x64.node"');
     for (const migration of [
@@ -34,6 +38,21 @@ describe("Windows packaging configuration", () => {
     expect(packageJson.scripts["package:win"]).toContain("electron-builder --win nsis --x64");
     expect(packageJson.scripts["test:packaged"]).toContain("e2e/packaged-app.spec.ts");
     expect(packageJson.scripts["verify-package"]).toBe("node scripts/verify-package.mjs");
+    expect(packageJson.scripts["package:test"]).toContain("electron-builder.e2e.yml");
+    expect(packageJson.scripts.dev).toContain("npm run build:test");
+    expect(packageJson.scripts["test:e2e"]).toContain("npm run build:test");
+  });
+
+  it("uses a production-only entry that has no fixture runtime imports or switches", () => {
+    const productionMain = read("electron", "main-production.ts");
+    expect(productionMain).not.toMatch(/mock|fixture|RADAR_E2E|--packaged-e2e|--mock-connectors/i);
+    expect(productionMain).toContain("new DouyinConnector");
+    expect(productionMain).toContain("new XiaohongshuConnector");
+    expect(productionMain).toContain('getSwitchValue("user-data-dir")');
+    expect(productionMain.indexOf("mkdirSync(applicationUserDataDirectory")).toBeGreaterThan(-1);
+    expect(productionMain.indexOf("mkdirSync(applicationUserDataDirectory")).toBeLessThan(
+      productionMain.indexOf("openDatabase("),
+    );
   });
 
   it("offers a safe uninstall choice that can delete only the explicit application userData", () => {
@@ -56,5 +75,13 @@ describe("Windows packaging configuration", () => {
     expect(verifier).toContain("RADAR_RELEASE_REQUIRE_SIGNING");
     expect(verifier).toContain("CSC_LINK");
     expect(verifier).not.toMatch(/console\.log\([^)]*(?:CSC_LINK|CSC_KEY_PASSWORD)/);
+  });
+
+  it("makes the verifier reject compiled tests, fixtures, source maps, and mock markers", () => {
+    const verifier = read("scripts", "verify-package.mjs");
+    expect(verifier).toContain("assertReleasePackagePolicy");
+    const policy = read("scripts", "package-policy.mjs");
+    expect(policy).toMatch(/\.test|\.spec|fixtures|\.map/);
+    expect(policy).toMatch(/mock-connectors|RADAR_PACKAGED_E2E|MockConnector/);
   });
 });

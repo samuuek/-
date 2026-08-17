@@ -9,7 +9,7 @@ import { quitElectronApp } from "./electron-quit";
 test.setTimeout(120_000);
 
 const executablePath = process.env.RADAR_PACKAGED_EXECUTABLE
-  ?? path.resolve("release", "win-unpacked", "视频灵感雷达.exe");
+  ?? path.resolve("release-e2e", "win-unpacked", "视频灵感雷达-E2E-ONLY.exe");
 
 test("@packaged app persists mock workflows and writes a reloadable workbook", async ({}, testInfo) => {
   expect(existsSync(executablePath), `Packaged executable is missing: ${executablePath}`).toBe(true);

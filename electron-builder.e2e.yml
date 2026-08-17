@@ -1,0 +1,16 @@
+extends: ./electron-builder.yml
+productName: 视频灵感雷达 E2E ONLY
+directories:
+  output: release-e2e
+  buildResources: build
+files:
+  - dist/**/*
+  - package.json
+extraMetadata:
+  main: dist/electron/main.js
+win:
+  target:
+    - target: dir
+      arch:
+        - x64
+  executableName: 视频灵感雷达-E2E-ONLY

@@ -3,8 +3,10 @@ import { existsSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 
+import { assertReleasePackagePolicy } from "./package-policy.mjs";
+
 const require = createRequire(import.meta.url);
-const { listPackage } = require("@electron/asar");
+const { extractFile, listPackage } = require("@electron/asar");
 const packageJson = require("../package.json");
 
 function requireFile(filePath, label) {
@@ -44,9 +46,10 @@ requireFile(installer, "NSIS installer");
 requireFile(asarPath, "Application asar");
 requireFile(nativeDatabaseModule, "Unpacked native database module");
 
-const asarEntries = new Set(listPackage(asarPath).map((entry) => entry.replaceAll("\\", "/")));
+const asarEntryPaths = new Map(listPackage(asarPath).map((entry) => [entry.replaceAll("\\", "/"), entry]));
+const asarEntries = new Set(asarEntryPaths.keys());
 for (const requiredEntry of [
-  "/dist/electron/main.js",
+  "/dist/electron/main-production.js",
   "/dist/electron/preload.js",
   "/dist/renderer/index.html",
   "/dist/electron/db/migrations/001-initial.sql",
@@ -58,9 +61,7 @@ for (const requiredEntry of [
 ]) {
   if (!asarEntries.has(requiredEntry)) throw new Error(`Packaged application is missing ${requiredEntry}`);
 }
-if ([...asarEntries].some((entry) => /\/(?:e2e|test-results|docs\/superpowers)\//.test(entry))) {
-  throw new Error("Packaged application contains development or test artifacts");
-}
+assertReleasePackagePolicy(asarEntries, (entry) => extractFile(asarPath, asarEntryPaths.get(entry).slice(1)).toString("utf8"));
 
 const releaseSigningRequired = process.env.RADAR_RELEASE_REQUIRE_SIGNING === "1";
 if (releaseSigningRequired && !process.env.CSC_LINK) {

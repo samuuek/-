@@ -4,13 +4,16 @@
   "private": true,
   "main": "dist/electron/main.js",
   "scripts": {
-    "dev": "npm run build && concurrently -k \"vite\" \"wait-on http://localhost:5173 && electron .\"",
-    "build": "tsc && node scripts/copy-electron-assets.mjs && set VITE_CONFIG_NATIVE_IGNORE_WARNING=true&& vite build",
+    "dev": "npm run build:test && concurrently -k \"vite\" \"wait-on http://localhost:5173 && electron .\"",
+    "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.production.json && node scripts/copy-electron-assets.mjs && set VITE_CONFIG_NATIVE_IGNORE_WARNING=true&& vite build",
+    "build:test": "node scripts/clean-dist.mjs && tsc -p tsconfig.e2e.json && node scripts/copy-electron-assets.mjs && set VITE_CONFIG_NATIVE_IGNORE_WARNING=true&& vite build",
     "test": "set VITE_CONFIG_NATIVE_IGNORE_WARNING=true&& vitest run",
     "typecheck": "tsc --noEmit",
-    "test:e2e": "playwright test --grep-invert @packaged",
+    "test:e2e": "npm run build:test && playwright test --grep-invert @packaged",
     "package:win": "npm run build && electron-builder --win nsis --x64",
-    "test:packaged": "npm run verify-package && playwright test e2e/packaged-app.spec.ts",
+    "package:test": "npm run build:test && electron-builder --dir --win --x64 -c electron-builder.e2e.yml",
+    "test:packaged": "npm run verify-package && npm run package:test && npm run verify-package:test && playwright test e2e/packaged-release-basic.spec.ts e2e/packaged-app.spec.ts",
+    "verify-package:test": "node scripts/verify-package-test.mjs",
     "verify-package": "node scripts/verify-package.mjs"
   },
   "dependencies": {

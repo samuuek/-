@@ -7,7 +7,20 @@ directories:
 files:
   - dist/**/*
   - "!dist/e2e/**/*"
+  - "!dist/**/*.test.js"
+  - "!dist/**/*.spec.js"
+  - "!dist/**/fixtures/**/*"
+  - "!dist/**/*.map"
+  - "!dist/**/mock-*"
+  - "!dist/electron/main.js"
+  - "!dist/electron/main-runtime.js"
+  - "!dist/electron/runtime-mode.js"
+  - "!node_modules/**/*.map"
+  - "!node_modules/**/{test,tests,__tests__,spec,specs,fixture,fixtures}/**/*"
+  - "!node_modules/**/*.{test,spec}.*"
   - package.json
+extraMetadata:
+  main: dist/electron/main-production.js
 asar: true
 npmRebuild: false
 electronDist: node_modules/electron/dist
