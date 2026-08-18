@@ -10,7 +10,7 @@
 
 - 项目目录：`C:\Users\76518\Desktop\视频灵感雷达\.worktrees\implementation`
 - Git 分支：`feature/implementation`
-- 已验收源码基线：`1ab7f0a998a83712cc79b95b7e51ae5258d1d0a4 fix: close packaged cloud shutdown race`
+- 已验收源码基线：`3af73537560878e7de641be99dbe1da143a7e68f fix: bound cloud callback cleanup`
 - Task 8 验收文档提交：见当前分支最新的 `docs: verify cloud account release`
 - 应用版本：`0.1.0`
 - 正式安装包：`release\视频灵感雷达-0.1.0-x64-setup.exe`
@@ -44,14 +44,14 @@ SHA-256：
 
 最新发布门禁记录：
 
-- Vitest：76 个文件、945 项测试通过。
+- Vitest：76 个文件、947 项测试通过。
 - 根项目与 Cloud 类型检查：通过。
 - Electron 与 Cloud 生产构建：通过。
 - 正式 Windows 打包：通过。
 - 正式包验证：2,630 个 ASAR 条目；独立路径与 1,859 个文本项扫描的禁用项均为 0。
 - 正式程序攻击参数 smoke：通过；软件账号和双平台仍未登录，诱饵目录无文件，token/profile 文件未产生，数据库只在标准 `userData` 根目录。
 - Source Electron E2E：5/5 通过，无 teardown 超时。
-- 最终组合包验收：4/4 通过，包括源码软件账号生命周期、真实 E2E-only EXE 软件账号生命周期、独立 E2E 包工作流和正式包负向 smoke。打包账号测试会核对实际运行 EXE 路径；callback 与 shutdown 竞态不会恢复账号或写回重启标记。
+- 最终组合包验收：4/4 通过，包括源码软件账号生命周期、真实 E2E-only EXE 软件账号生命周期、独立 E2E 包工作流和正式包负向 smoke。打包账号测试会核对实际运行 EXE 路径；callback 与 shutdown 共用一个绝对期限，临时文件只会在终止状态检查通过后原子提交，清理拒绝或永久挂起也不会恢复账号或写回最终重启标记。
 
 详细证据：
 
