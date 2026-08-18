@@ -176,7 +176,7 @@ export class CloudAccountService {
 
       let code: string;
       try {
-        code = parseOAuthCallback(rawUrl, transaction, this.#nowMs()).code;
+        code = parseOAuthCallback(rawUrl, transaction, this.#nowMs(), this.#config.issuer).code;
       } catch {
         const status = this.#refreshToken === null ? "signed-out" : this.#restingStatus();
         return this.#publish(status, this.#state.profile, SIGN_IN_ERROR);

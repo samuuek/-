@@ -17,7 +17,8 @@ function hasExactRawCallbackShape(argument: string): boolean {
     return false;
   }
   const components = argument.slice(questionMark + 1).split("&");
-  return components.length === 2 && components.every((component) => component.length > 0);
+  return (components.length === 2 || components.length === 3)
+    && components.every((component) => component.length > 0);
 }
 
 function isExactOAuthCallback(argument: string): boolean {
@@ -30,6 +31,7 @@ function isExactOAuthCallback(argument: string): boolean {
   }
 
   const keys = [...url.searchParams.keys()];
+  const issuerCount = url.searchParams.getAll("iss").length;
   return url.protocol === CALLBACK_PROTOCOL
     && url.hostname === CALLBACK_HOSTNAME
     && url.pathname === CALLBACK_PATHNAME
@@ -37,11 +39,14 @@ function isExactOAuthCallback(argument: string): boolean {
     && url.password === ""
     && url.port === ""
     && url.hash === ""
-    && keys.length === 2
+    && (keys.length === 2 || keys.length === 3)
+    && keys.every((key) => key === "code" || key === "state" || key === "iss")
     && url.searchParams.getAll("code").length === 1
     && url.searchParams.getAll("state").length === 1
+    && issuerCount <= 1
     && url.searchParams.get("code") !== ""
-    && url.searchParams.get("state") !== "";
+    && url.searchParams.get("state") !== ""
+    && (issuerCount === 0 || url.searchParams.get("iss") !== "");
 }
 
 export function extractOAuthCallback(argv: readonly string[]): string | null {

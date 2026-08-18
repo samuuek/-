@@ -3,10 +3,15 @@ import { describe, expect, it } from "vitest";
 import { extractOAuthCallback } from "./oauth-callback-router";
 
 const callback = "video-inspiration-radar://oauth/callback?code=authorization-code&state=transaction-state";
+const callbackWithIssuer = `${callback}&iss=https%3A%2F%2Faccounts.example.com`;
 
 describe("extractOAuthCallback", () => {
   it("returns the only complete exact callback argument", () => {
     expect(extractOAuthCallback(["video-inspiration-radar.exe", callback])).toBe(callback);
+  });
+
+  it("returns Clerk's exact callback when the authorization response includes iss", () => {
+    expect(extractOAuthCallback(["video-inspiration-radar.exe", callbackWithIssuer])).toBe(callbackWithIssuer);
   });
 
   it.each([

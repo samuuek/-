@@ -100,6 +100,7 @@ export function buildAuthorizationUrl(
 
 function hasExactCallbackShape(url: URL): boolean {
   const keys = [...url.searchParams.keys()];
+  const issuerCount = url.searchParams.getAll("iss").length;
   return url.protocol === "video-inspiration-radar:"
     && url.hostname === "oauth"
     && url.pathname === "/callback"
@@ -107,11 +108,14 @@ function hasExactCallbackShape(url: URL): boolean {
     && url.password === ""
     && url.port === ""
     && url.hash === ""
-    && keys.length === 2
+    && (keys.length === 2 || keys.length === 3)
+    && keys.every((key) => key === "code" || key === "state" || key === "iss")
     && url.searchParams.getAll("code").length === 1
     && url.searchParams.getAll("state").length === 1
+    && issuerCount <= 1
     && url.searchParams.get("code") !== ""
-    && url.searchParams.get("state") !== "";
+    && url.searchParams.get("state") !== ""
+    && (issuerCount === 0 || url.searchParams.get("iss") !== "");
 }
 
 function statesMatch(actual: string, expected: string): boolean {
@@ -124,6 +128,7 @@ export function parseOAuthCallback(
   rawUrl: string,
   transaction: OAuthTransaction,
   nowMs: number,
+  expectedIssuer?: string,
 ): { code: string } {
   if (transaction.consumed || nowMs < transaction.createdAtMs || nowMs >= transaction.expiresAtMs) {
     throw new Error("OAuth transaction is unavailable");
@@ -137,6 +142,11 @@ export function parseOAuthCallback(
   }
   if (!hasExactCallbackShape(url)) {
     throw new Error("OAuth callback is invalid");
+  }
+
+  const issuer = url.searchParams.get("iss");
+  if (issuer !== null && issuer !== expectedIssuer) {
+    throw new Error("OAuth callback issuer is invalid");
   }
 
   const state = url.searchParams.get("state")!;

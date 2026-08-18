@@ -99,6 +99,25 @@ describe("OAuth PKCE", () => {
     )).toThrow("OAuth transaction is unavailable");
   });
 
+  it("accepts Clerk's authorization response issuer only when it exactly matches the configured issuer", () => {
+    const tx = transaction();
+    expect(parseOAuthCallback(
+      `video-inspiration-radar://oauth/callback?code=authorization-code&state=${tx.state}&iss=${encodeURIComponent(config.issuer)}`,
+      tx,
+      nowMs + 1,
+      config.issuer,
+    )).toEqual({ code: "authorization-code" });
+
+    const mismatched = transaction();
+    expect(() => parseOAuthCallback(
+      `video-inspiration-radar://oauth/callback?code=secret-code&state=${mismatched.state}&iss=${encodeURIComponent("https://other.example.com")}`,
+      mismatched,
+      nowMs + 1,
+      config.issuer,
+    )).toThrow("OAuth callback issuer is invalid");
+    expect(mismatched.consumed).toBe(false);
+  });
+
   it.each([
     "https://oauth/callback?code=c&state=STATE",
     "video-inspiration-radar://wrong/callback?code=c&state=STATE",
