@@ -24,6 +24,14 @@ export class UnsafeOAuthEndpointError extends Error {
   }
 }
 
+export class OAuthCallbackStateMismatchError extends Error {
+  override readonly name = "OAuthCallbackStateMismatchError";
+
+  constructor() {
+    super("OAuth callback state is invalid");
+  }
+}
+
 interface OAuthTransactionOptions {
   randomBytes(size: number): Buffer;
   nowMs(): number;
@@ -151,7 +159,7 @@ export function parseOAuthCallback(
 
   const state = url.searchParams.get("state")!;
   if (!statesMatch(state, transaction.state)) {
-    throw new Error("OAuth callback state is invalid");
+    throw new OAuthCallbackStateMismatchError();
   }
 
   const code = url.searchParams.get("code")!;

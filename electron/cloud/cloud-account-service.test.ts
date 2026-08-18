@@ -165,19 +165,31 @@ describe("CloudAccountService login", () => {
       .resolves.toMatchObject({ status: "authenticated", error: "Cloud sign-in is unavailable" });
   });
 
-  it("consumes a mismatched callback without reflecting state or code", async () => {
-    const { service } = await harness();
+  it("ignores a stale callback without cancelling the latest login", async () => {
+    const { service, opened, client } = await harness();
     await service.startLogin();
+    const staleState = new URL(opened[0]!).searchParams.get("state");
+    await service.cancelLogin();
+    await service.startLogin();
+    const currentState = new URL(opened[1]!).searchParams.get("state");
 
-    const result = await service.handleCallback(
-      "video-inspiration-radar://oauth/callback?code=secret-code&state=secret-wrong-state",
+    const staleResult = await service.handleCallback(
+      `video-inspiration-radar://oauth/callback?code=stale-secret-code&state=${staleState}`,
     );
 
-    expect(result).toMatchObject({ status: "signed-out", error: "Cloud sign-in could not be completed" });
-    expect(JSON.stringify(result)).not.toContain("secret-code");
-    expect(JSON.stringify(result)).not.toContain("secret-wrong-state");
-    await expect(service.handleCallback("video-inspiration-radar://oauth/callback?code=x&state=y"))
-      .resolves.toMatchObject({ error: "Cloud sign-in is unavailable" });
+    expect(staleResult).toMatchObject({ status: "authorizing", error: null });
+    expect(JSON.stringify(staleResult)).not.toContain("stale-secret-code");
+    expect(JSON.stringify(staleResult)).not.toContain(staleState);
+    expect(client.exchangeCode).not.toHaveBeenCalled();
+
+    await expect(service.handleCallback(
+      `video-inspiration-radar://oauth/callback?code=current-code&state=${currentState}`,
+    )).resolves.toMatchObject({ status: "authenticated", error: null });
+    expect(client.exchangeCode).toHaveBeenCalledOnce();
+    expect(client.exchangeCode).toHaveBeenCalledWith(expect.objectContaining({
+      code: "current-code",
+      verifier: expect.any(String),
+    }));
   });
 
   it.each([

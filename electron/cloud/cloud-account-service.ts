@@ -12,6 +12,7 @@ import {
 import {
   buildAuthorizationUrl,
   createOAuthTransaction,
+  OAuthCallbackStateMismatchError,
   parseOAuthCallback,
   type OAuthTransaction,
 } from "./oauth-pkce";
@@ -172,15 +173,18 @@ export class CloudAccountService {
       if (transaction === null) {
         return this.#publish(this.#state.status, this.#state.profile, SIGN_IN_UNAVAILABLE);
       }
-      this.#transaction = null;
-
       let code: string;
       try {
         code = parseOAuthCallback(rawUrl, transaction, this.#nowMs(), this.#config.issuer).code;
-      } catch {
+      } catch (error) {
+        if (error instanceof OAuthCallbackStateMismatchError) {
+          return this.snapshot();
+        }
+        this.#transaction = null;
         const status = this.#refreshToken === null ? "signed-out" : this.#restingStatus();
         return this.#publish(status, this.#state.profile, SIGN_IN_ERROR);
       }
+      this.#transaction = null;
 
       try {
         const tokens = await this.#httpClient.exchangeCode({ code, verifier: transaction.verifier, signal });
