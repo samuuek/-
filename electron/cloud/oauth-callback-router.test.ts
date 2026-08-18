@@ -40,4 +40,23 @@ describe("extractOAuthCallback", () => {
   ])("rejects a malformed, lookalike, or embedded callback without reflecting it: %s", (argument) => {
     expect(extractOAuthCallback([argument])).toBeNull();
   });
+
+  it.each([
+    "video-inspiration-radar://oauth/wrong/../callback?code=c&state=s",
+    "video-inspiration-radar://oauth/./callback?code=c&state=s",
+    "video-inspiration-radar://oauth/callback/../callback?code=c&state=s",
+    "video-inspiration-radar://oauth/%63allback?code=c&state=s",
+    " video-inspiration-radar://oauth/callback?code=c&state=s",
+    "video-inspiration-radar://oauth/callback?code=c&state=s ",
+    "video-inspiration-radar:\n//oauth/callback?code=c&state=s",
+    "video-inspiration-radar:\t//oauth/callback?code=c&state=s",
+    "video-inspiration-radar://oauth/callback?code=c&&state=s",
+    "video-inspiration-radar://oauth/callback?&code=c&state=s",
+    "video-inspiration-radar://oauth/callback?code=c&state=s&",
+    "video-inspiration-radar://oauth/callback?code=c?ignored&state=s",
+    "VIDEO-INSPIRATION-RADAR://oauth/callback?code=c&state=s",
+    "video-inspiration-radar://OAuth/callback?code=c&state=s",
+  ])("rejects a raw argument that only canonicalizes to the callback shape: %s", (argument) => {
+    expect(extractOAuthCallback([argument])).toBeNull();
+  });
 });

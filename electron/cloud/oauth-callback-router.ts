@@ -1,8 +1,27 @@
 const CALLBACK_PROTOCOL = "video-inspiration-radar:";
 const CALLBACK_HOSTNAME = "oauth";
 const CALLBACK_PATHNAME = "/callback";
+const CALLBACK_PREFIX = "video-inspiration-radar://oauth/callback";
+const ASCII_CONTROL = /[\x00-\x1f\x7f]/;
+
+function hasExactRawCallbackShape(argument: string): boolean {
+  if (argument.trim() !== argument || ASCII_CONTROL.test(argument) || argument.includes("#")) {
+    return false;
+  }
+  const questionMark = argument.indexOf("?");
+  if (
+    questionMark !== CALLBACK_PREFIX.length
+    || questionMark !== argument.lastIndexOf("?")
+    || !argument.startsWith(`${CALLBACK_PREFIX}?`)
+  ) {
+    return false;
+  }
+  const components = argument.slice(questionMark + 1).split("&");
+  return components.length === 2 && components.every((component) => component.length > 0);
+}
 
 function isExactOAuthCallback(argument: string): boolean {
+  if (!hasExactRawCallbackShape(argument)) return false;
   let url: URL;
   try {
     url = new URL(argument);
