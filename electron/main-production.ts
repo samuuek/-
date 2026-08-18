@@ -23,8 +23,10 @@ import { registerExportIpc, type ExportIpcLifecycle } from "./ipc/export-ipc";
 import { registerSearchIpc, type SearchIpcLifecycle } from "./ipc/search-ipc";
 import { registerTrendingIpc, type TrendingIpcLifecycle } from "./ipc/trending-ipc";
 import { applicationLogger } from "./logging/redacting-logger";
+import { startSingleInstanceApplication } from "./main-runtime";
 import { configureWindowSecurity, isTrustedApplicationFrame } from "./security/window-security";
 import { CredentialStore } from "./security/credential-store";
+import type { CloudAccountRuntime } from "./cloud/cloud-account-runtime";
 import { DouyinConnector } from "../src/connectors/douyin/douyin-connector";
 import { DouyinTrendingConnector } from "../src/connectors/douyin/douyin-trending";
 import { XiaohongshuConnector } from "../src/connectors/xiaohongshu/xiaohongshu-connector";
@@ -33,6 +35,9 @@ import { AnalysisService } from "../src/services/analysis-service";
 import { SearchService } from "../src/services/search-service";
 import { TrendingService } from "../src/services/trending-service";
 
+const cloudAccountRuntimeState: { current: CloudAccountRuntime | null } = { current: null };
+
+function startPrimaryInstance(): void {
 const requestedUserDataDirectory = app.commandLine.getSwitchValue("user-data-dir").trim();
 const applicationUserDataDirectory = requestedUserDataDirectory === ""
   ? path.join(app.getPath("appData"), "video-inspiration-radar")
@@ -195,6 +200,7 @@ app.on("before-quit", (event) => {
   const analysisShutdown = ignoreCleanupFailure(() => analysisIpcLifecycle?.shutdown() ?? Promise.resolve());
   const exportShutdown = ignoreCleanupFailure(() => exportIpcLifecycle?.shutdown() ?? Promise.resolve());
   shutdownPromise = (async () => {
+    await ignoreCleanupFailure(() => cloudAccountRuntimeState.current?.shutdown() ?? Promise.resolve());
     await ignoreCleanupFailure(() => searchIpcLifecycle?.shutdown() ?? Promise.resolve());
     await ignoreCleanupFailure(() => trendingIpcLifecycle?.shutdown() ?? Promise.resolve());
     await analysisShutdown;
@@ -206,4 +212,11 @@ app.on("before-quit", (event) => {
       app.quit();
     }
   })();
+});
+}
+
+startSingleInstanceApplication({
+  app,
+  routeSecondInstance: (argv) => cloudAccountRuntimeState.current?.routeSecondInstance(argv),
+  startPrimaryInstance,
 });

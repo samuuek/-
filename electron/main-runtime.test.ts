@@ -3,7 +3,101 @@ import {
   createApplicationShutdown,
   createWindowCloseHandler,
   initializePlatformRuntime,
+  startSingleInstanceApplication,
 } from "./main-runtime";
+
+describe("startSingleInstanceApplication", () => {
+  it("acquires the single-instance lock before opening the database and registering IPC", () => {
+    const order: string[] = [];
+    const app = {
+      isPackaged: false,
+      requestSingleInstanceLock: vi.fn(() => { order.push("lock"); return true; }),
+      setAsDefaultProtocolClient: vi.fn(() => true),
+      on: vi.fn(),
+      quit: vi.fn(),
+    };
+
+    const started = startSingleInstanceApplication({
+      app,
+      routeSecondInstance: vi.fn(),
+      startPrimaryInstance: () => {
+        order.push("database");
+        order.push("ipc");
+      },
+    });
+
+    expect(started).toBe(true);
+    expect(order).toEqual(["lock", "database", "ipc"]);
+  });
+
+  it("quits a secondary launch without opening the database or registering IPC", () => {
+    const openDatabase = vi.fn();
+    const registerIpc = vi.fn();
+    const app = {
+      isPackaged: true,
+      requestSingleInstanceLock: vi.fn(() => false),
+      setAsDefaultProtocolClient: vi.fn(() => true),
+      on: vi.fn(),
+      quit: vi.fn(),
+    };
+
+    const started = startSingleInstanceApplication({
+      app,
+      routeSecondInstance: vi.fn(),
+      startPrimaryInstance: () => {
+        openDatabase();
+        registerIpc();
+      },
+    });
+
+    expect(started).toBe(false);
+    expect(app.quit).toHaveBeenCalledOnce();
+    expect(openDatabase).not.toHaveBeenCalled();
+    expect(registerIpc).not.toHaveBeenCalled();
+    expect(app.setAsDefaultProtocolClient).not.toHaveBeenCalled();
+    expect(app.on).not.toHaveBeenCalled();
+  });
+
+  it("registers the fixed protocol client only for a packaged primary instance", () => {
+    const app = {
+      isPackaged: true,
+      requestSingleInstanceLock: vi.fn(() => true),
+      setAsDefaultProtocolClient: vi.fn(() => true),
+      on: vi.fn(),
+      quit: vi.fn(),
+    };
+
+    startSingleInstanceApplication({
+      app,
+      routeSecondInstance: vi.fn(),
+      startPrimaryInstance: vi.fn(),
+    });
+
+    expect(app.setAsDefaultProtocolClient).toHaveBeenCalledOnce();
+    expect(app.setAsDefaultProtocolClient).toHaveBeenCalledWith("video-inspiration-radar");
+  });
+
+  it("forwards each second-instance argument vector to the pure callback runtime", () => {
+    const routeSecondInstance = vi.fn();
+    let secondInstanceListener!: (event: unknown, argv: string[]) => void;
+    const app = {
+      isPackaged: false,
+      requestSingleInstanceLock: vi.fn(() => true),
+      setAsDefaultProtocolClient: vi.fn(() => true),
+      on: vi.fn((event: string, listener: (event: unknown, argv: string[]) => void) => {
+        expect(event).toBe("second-instance");
+        secondInstanceListener = listener;
+      }),
+      quit: vi.fn(),
+    };
+
+    startSingleInstanceApplication({ app, routeSecondInstance, startPrimaryInstance: vi.fn() });
+    secondInstanceListener({}, ["video-inspiration-radar.exe", "--settings"]);
+
+    expect(routeSecondInstance).toHaveBeenCalledOnce();
+    expect(routeSecondInstance).toHaveBeenCalledWith(["video-inspiration-radar.exe", "--settings"]);
+  });
+});
 
 describe("initializePlatformRuntime", () => {
   it("creates one session manager and shares it with account IPC and both live connectors", () => {

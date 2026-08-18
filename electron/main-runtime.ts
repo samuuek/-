@@ -1,3 +1,43 @@
+const APPLICATION_PROTOCOL = "video-inspiration-radar";
+
+interface SingleInstanceApplication {
+  readonly isPackaged: boolean;
+  requestSingleInstanceLock(): boolean;
+  setAsDefaultProtocolClient(protocol: string): boolean;
+  on(event: "second-instance", listener: (event: unknown, argv: string[]) => void): unknown;
+  quit(): void;
+}
+
+interface SingleInstanceApplicationOptions {
+  app: SingleInstanceApplication;
+  routeSecondInstance(argv: readonly string[]): void;
+  startPrimaryInstance(): void;
+}
+
+export function startSingleInstanceApplication(options: SingleInstanceApplicationOptions): boolean {
+  if (!options.app.requestSingleInstanceLock()) {
+    options.app.quit();
+    return false;
+  }
+
+  if (options.app.isPackaged) {
+    try {
+      options.app.setAsDefaultProtocolClient(APPLICATION_PROTOCOL);
+    } catch {
+      // Protocol registration failure must not disable the local application.
+    }
+  }
+  options.app.on("second-instance", (_event, argv) => {
+    try {
+      options.routeSecondInstance(argv);
+    } catch {
+      // Malformed external launches must not interrupt the primary instance.
+    }
+  });
+  options.startPrimaryInstance();
+  return true;
+}
+
 export interface PlatformRuntimeOptions<TSessionManager, TConnector, TSearchService> {
   useMockConnectors: boolean;
   createSessionManager(): TSessionManager;
