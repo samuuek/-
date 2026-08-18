@@ -217,6 +217,60 @@ describe("CloudTokenStore", () => {
     await expect(store.load()).resolves.toEqual(record);
   });
 
+  it("synchronously wipes its memory-only credential and blocks saves after shutdown", async () => {
+    const path = await filePath();
+    const store = new CloudTokenStore({ filePath: path, safeStorage: safeStorage(false) });
+    await store.save(record);
+
+    store.shutdown();
+
+    await expect(store.load()).resolves.toBeNull();
+    await expect(store.save({ ...record, refreshToken: "post-shutdown-refresh-token" }))
+      .rejects.toThrow("Cloud token store is shut down");
+    await expect(readdir(join(path, ".."))).resolves.toEqual([]);
+  });
+
+  it("cancels an in-progress replacement before rename and preserves the pre-shutdown final", async () => {
+    const path = await filePath();
+    const crypto = safeStorage();
+    let writes = 0;
+    let releaseWrite!: () => void;
+    let markWriteStarted!: () => void;
+    const writeRelease = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    const writeStarted = new Promise<void>((resolve) => { markWriteStarted = resolve; });
+    const store = new CloudTokenStore({
+      filePath: path,
+      safeStorage: crypto,
+      fileSystem: {
+        writeFile: async (target, data) => {
+          writes += 1;
+          if (writes === 2) {
+            markWriteStarted();
+            await writeRelease;
+          }
+          await writeFile(target, data);
+        },
+      },
+    });
+    await store.save(record);
+    const replacement = store.save({ ...record, refreshToken: "replacement-refresh-token" });
+    const replacementOutcome = replacement.then(
+      () => "resolved",
+      (error: unknown) => String(error),
+    );
+    await writeStarted;
+
+    store.shutdown();
+    releaseWrite();
+
+    await expect(replacementOutcome).resolves.toBe(
+      "CloudTokenStoreShutdownError: Cloud token store is shut down",
+    );
+    const restarted = new CloudTokenStore({ filePath: path, safeStorage: crypto });
+    await expect(restarted.load()).resolves.toEqual(record);
+    await expect(readdir(join(path, ".."))).resolves.toEqual(["cloud-account.bin"]);
+  });
+
   it("clear removes the final file, every sibling partial, and its memory record", async () => {
     const path = await filePath();
     const store = new CloudTokenStore({ filePath: path, safeStorage: safeStorage() });

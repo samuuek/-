@@ -137,18 +137,17 @@ export class CloudAccountService {
 
   startLogin(): Promise<{ status: "browser-opened" | "busy" | "unavailable" }> {
     return this.#mutate(async () => {
-      const nowMs = this.#nowMs();
-      if (this.#transaction !== null && nowMs >= this.#transaction.expiresAtMs) {
-        this.#transaction = null;
-      }
-      if (this.#transaction !== null) return { status: "busy" };
       let transaction: OAuthTransaction;
       let authorizationUrl: string;
       try {
+        const nowMs = this.#nowMs();
+        if (this.#transaction !== null && nowMs >= this.#transaction.expiresAtMs) {
+          this.#transaction = null;
+        }
+        if (this.#transaction !== null) return { status: "busy" };
         transaction = createOAuthTransaction({ randomBytes: this.#randomBytes, nowMs: () => nowMs });
         authorizationUrl = buildAuthorizationUrl(this.#config, transaction);
       } catch {
-        this.#publish("unavailable", this.#state.profile, SIGN_IN_UNAVAILABLE);
         return { status: "unavailable" };
       }
 
@@ -248,6 +247,7 @@ export class CloudAccountService {
     if (this.#shutdownPromise !== null) return this.#shutdownPromise;
     this.#shutdownRequested = true;
     this.#transaction = null;
+    this.#tokenStore.shutdown();
     this.#activeController?.abort();
     this.#clearMemory();
     this.#listeners.clear();

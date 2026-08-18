@@ -28,6 +28,14 @@ export class CloudTokenStoreInvalidationError extends Error {
   }
 }
 
+class CloudTokenStoreShutdownError extends Error {
+  override readonly name = "CloudTokenStoreShutdownError";
+
+  constructor() {
+    super("Cloud token store is shut down");
+  }
+}
+
 interface SafeStorageLike {
   isEncryptionAvailable(): boolean;
   encryptString(value: string): Buffer;
@@ -79,6 +87,8 @@ export class CloudTokenStore {
   readonly #randomUUID: () => string;
   #memoryRecord: PersistedCloudAccountV1 | null = null;
   #queue: Promise<void> = Promise.resolve();
+  #generation = 0;
+  #shutdown = false;
 
   constructor(options: CloudTokenStoreOptions) {
     this.#filePath = options.filePath;
@@ -96,7 +106,10 @@ export class CloudTokenStore {
   }
 
   load(): Promise<PersistedCloudAccountV1 | null> {
+    const generation = this.#generation;
+    if (this.#stopped(generation)) return Promise.resolve(null);
     return this.#enqueue(async () => {
+      if (this.#stopped(generation)) return null;
       if (this.availability() === "memory-only") {
         return this.#memoryRecord === null ? null : cloneRecord(this.#memoryRecord);
       }
@@ -108,9 +121,11 @@ export class CloudTokenStore {
         await this.#clearFiles();
         return null;
       }
+      if (this.#stopped(generation)) return null;
       try {
         const serialized = this.#safeStorage.decryptString(encrypted);
         const parsed = persistedCloudAccountV1Schema.parse(JSON.parse(serialized));
+        if (this.#stopped(generation)) return null;
         this.#memoryRecord = cloneRecord(parsed);
         return cloneRecord(parsed);
       } catch {
@@ -122,7 +137,10 @@ export class CloudTokenStore {
   }
 
   save(record: PersistedCloudAccountV1): Promise<"saved" | "memory-only"> {
+    const generation = this.#generation;
+    if (this.#stopped(generation)) return Promise.reject(new CloudTokenStoreShutdownError());
     return this.#enqueue(async () => {
+      if (this.#stopped(generation)) throw new CloudTokenStoreShutdownError();
       let parsed: PersistedCloudAccountV1;
       try {
         parsed = persistedCloudAccountV1Schema.parse(record);
@@ -137,6 +155,7 @@ export class CloudTokenStore {
           this.#memoryRecord = null;
           throw new CloudTokenStoreInvalidationError();
         }
+        if (this.#stopped(generation)) throw new CloudTokenStoreShutdownError();
         return "memory-only";
       }
 
@@ -144,9 +163,17 @@ export class CloudTokenStore {
       try {
         const encrypted = this.#safeStorage.encryptString(JSON.stringify(parsed));
         await this.#fileSystem.writeFile(partialPath, encrypted);
+        if (this.#stopped(generation)) {
+          await this.#removePartial(partialPath);
+          throw new CloudTokenStoreShutdownError();
+        }
         await this.#fileSystem.rename(partialPath, this.#filePath);
         return "saved";
-      } catch {
+      } catch (error) {
+        if (error instanceof CloudTokenStoreShutdownError || this.#stopped(generation)) {
+          await this.#removePartial(partialPath);
+          throw new CloudTokenStoreShutdownError();
+        }
         try {
           await this.#clearFiles();
         } catch {
@@ -163,6 +190,13 @@ export class CloudTokenStore {
       this.#memoryRecord = null;
       await this.#clearFiles();
     });
+  }
+
+  shutdown(): void {
+    if (this.#shutdown) return;
+    this.#shutdown = true;
+    this.#generation += 1;
+    this.#memoryRecord = null;
   }
 
   #enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -191,6 +225,18 @@ export class CloudTokenStore {
       await Promise.all(targets.map((target) => this.#fileSystem.rm(target, { force: true })));
     } catch {
       throw new Error("Cloud account storage could not be cleared");
+    }
+  }
+
+  #stopped(generation: number): boolean {
+    return this.#shutdown || generation !== this.#generation;
+  }
+
+  async #removePartial(path: string): Promise<void> {
+    try {
+      await this.#fileSystem.rm(path, { force: true });
+    } catch {
+      // The partial can never be renamed after the generation barrier has closed.
     }
   }
 }

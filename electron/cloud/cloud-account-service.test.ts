@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -135,6 +135,19 @@ describe("CloudAccountService login", () => {
     expect(opened).toHaveLength(2);
     expect(new URL(opened[0]!).searchParams.get("state"))
       .not.toBe(new URL(opened[1]!).searchParams.get("state"));
+  });
+
+  it("sanitizes a throwing clock without mutating account state", async () => {
+    const { service, opened } = await harness({
+      nowMs: () => { throw new Error("clock failed secret-refresh-token"); },
+    });
+    const before = service.snapshot();
+
+    await expect(service.startLogin()).resolves.toEqual({ status: "unavailable" });
+
+    expect(service.snapshot()).toEqual(before);
+    expect(opened).toEqual([]);
+    expect(JSON.stringify(service.snapshot())).not.toContain("secret-refresh-token");
   });
 
   it("accepts one valid callback, fetches a profile, and persists only the refresh session", async () => {
@@ -477,11 +490,71 @@ describe("CloudAccountService lifecycle", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("disposes the in-memory session on shutdown without deleting restart credentials", async () => {
-    const persisted = await tokenStore();
-    await persisted.store.save({ schemaVersion: 1, refreshToken: "restart-refresh-token", profile });
+  it("wipes a memory-only refresh record synchronously during shutdown", async () => {
+    const { service, opened, store } = await harness({ encrypted: false });
+    await callback(service, opened);
+    await expect(store.load()).resolves.toMatchObject({ refreshToken: "secret-refresh-token" });
+
+    const shutdown = service.shutdown();
+
+    await expect(store.load()).resolves.toBeNull();
+    await shutdown;
+    await expect(store.load()).resolves.toBeNull();
+  });
+
+  it("gates a deferred persist before rename when shutdown begins", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "cloud-account-service-"));
+    directories.push(directory);
+    const filePath = join(directory, "cloud-account.bin");
+    let releaseWrite!: () => void;
+    let markWriteStarted!: () => void;
+    const writeRelease = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    const writeStarted = new Promise<void>((resolve) => { markWriteStarted = resolve; });
+    const store = new CloudTokenStore({
+      filePath,
+      safeStorage: encryption(),
+      fileSystem: {
+        writeFile: async (target, data) => {
+          markWriteStarted();
+          await writeRelease;
+          await writeFile(target, data);
+        },
+      },
+    });
+    const opened: string[] = [];
+    let randomValue = 0;
     const service = new CloudAccountService({
-      config, httpClient: httpClient(), tokenStore: persisted.store,
+      config, httpClient: httpClient(), tokenStore: store,
+      openBrowser: async (url) => { opened.push(url); },
+      randomBytes: (size) => Buffer.alloc(size, ++randomValue),
+      nowMs: () => Date.parse("2026-08-18T00:00:00.000Z"),
+    });
+    await service.startLogin();
+    const authorization = new URL(opened[0]!);
+    const pending = service.handleCallback(
+      `video-inspiration-radar://oauth/callback?code=secret-code&state=${authorization.searchParams.get("state")}`,
+    );
+    const pendingResult = expect(pending).resolves.toMatchObject({ status: "signed-out", profile: null });
+    await writeStarted;
+
+    const shutdown = service.shutdown();
+    releaseWrite();
+
+    await shutdown;
+    await pendingResult;
+    await expect(readdir(directory)).resolves.toEqual([]);
+    expect(service.snapshot()).toMatchObject({ status: "signed-out", profile: null });
+  });
+
+  it("disposes the in-memory session on shutdown without deleting restart credentials", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "cloud-account-service-"));
+    directories.push(directory);
+    const filePath = join(directory, "cloud-account.bin");
+    const crypto = encryption();
+    const store = new CloudTokenStore({ filePath, safeStorage: crypto });
+    await store.save({ schemaVersion: 1, refreshToken: "restart-refresh-token", profile });
+    const service = new CloudAccountService({
+      config, httpClient: httpClient(), tokenStore: store,
       openBrowser: async () => undefined, randomBytes: (size) => Buffer.alloc(size), nowMs: () => 1,
     });
     await expect(service.initialize()).resolves.toMatchObject({ status: "authenticated" });
@@ -491,9 +564,10 @@ describe("CloudAccountService lifecycle", () => {
     expect(service.snapshot()).toEqual({
       status: "signed-out", profile: null, persistence: "encrypted", error: null,
     });
-    await expect(readdir(join(persisted.filePath, ".."))).resolves.toEqual(["cloud-account.bin"]);
+    await expect(readdir(directory)).resolves.toEqual(["cloud-account.bin"]);
+    const restartedStore = new CloudTokenStore({ filePath, safeStorage: crypto });
     const restarted = new CloudAccountService({
-      config, httpClient: httpClient(), tokenStore: persisted.store,
+      config, httpClient: httpClient(), tokenStore: restartedStore,
       openBrowser: async () => undefined, randomBytes: (size) => Buffer.alloc(size), nowMs: () => 1,
     });
     await expect(restarted.initialize()).resolves.toMatchObject({ status: "authenticated", profile });
