@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -117,5 +117,52 @@ describe("MockCloudAccountService", () => {
       persistence: "memory-only",
       error: "Cloud service is unavailable",
     });
+  });
+
+  it("joins a pending callback during shutdown and removes any late restart marker", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "radar-cloud-e2e-shutdown-"));
+    const stateFilePath = path.join(directory, "nested", "cloud-account-e2e-state.json");
+    const service = new MockCloudAccountService({ stateFilePath });
+    const callback = "video-inspiration-radar://oauth/callback?code=e2e-code&state=e2e-state";
+
+    await service.startLogin();
+    const pendingCallback = service.handleCallback(callback);
+    await service.shutdown();
+    await pendingCallback;
+
+    expect(service.snapshot()).toEqual({
+      status: "unavailable",
+      profile: null,
+      persistence: "memory-only",
+      error: "Cloud service is unavailable",
+    });
+    await expect(readFile(stateFilePath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("bounds shutdown when pending callback persistence ignores cancellation", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "radar-cloud-e2e-bounded-"));
+    const stateFilePath = path.join(directory, "cloud-account-e2e-state.json");
+    const blockedMkdir = vi.fn(() => new Promise<void>(() => undefined));
+    const service = new MockCloudAccountService({
+      stateFilePath,
+      shutdownTimeoutMs: 5,
+      fileSystem: {
+        mkdir: blockedMkdir,
+        readFile: (filePath) => readFile(filePath, "utf8"),
+        remove: (filePath) => rm(filePath, { force: true }),
+        writeFile: (filePath, value) => writeFile(filePath, value, "utf8"),
+      },
+    });
+
+    await service.startLogin();
+    void service.handleCallback("video-inspiration-radar://oauth/callback?code=e2e-code&state=e2e-state");
+    await Promise.resolve();
+    const startedAt = Date.now();
+    await service.shutdown();
+
+    expect(blockedMkdir).toHaveBeenCalledOnce();
+    expect(Date.now() - startedAt).toBeLessThan(250);
+    expect(service.snapshot().status).toBe("unavailable");
+    await expect(readFile(stateFilePath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

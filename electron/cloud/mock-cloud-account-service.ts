@@ -40,24 +40,48 @@ function immutableSnapshot(snapshot: CloudAccountSnapshot): CloudAccountSnapshot
 
 interface MockCloudAccountServiceOptions {
   stateFilePath?: string;
+  shutdownTimeoutMs?: number;
+  fileSystem?: MockCloudAccountFileSystem;
+}
+
+interface MockCloudAccountFileSystem {
+  mkdir(path: string): Promise<unknown>;
+  readFile(path: string): Promise<string>;
+  remove(path: string): Promise<void>;
+  writeFile(path: string, value: string): Promise<void>;
 }
 
 export class MockCloudAccountService {
   readonly #stateFilePath: string | undefined;
+  readonly #shutdownTimeoutMs: number;
+  readonly #fileSystem: MockCloudAccountFileSystem;
   readonly #listeners = new Set<(snapshot: CloudAccountSnapshot) => void>();
+  readonly #pendingCallbacks = new Set<Promise<CloudAccountSnapshot>>();
   #state = immutableSnapshot(SIGNED_OUT);
   #shuttingDown = false;
   #callbackConsumed = false;
+  #shutdownPromise: Promise<void> | null = null;
 
   constructor(options: MockCloudAccountServiceOptions = {}) {
     this.#stateFilePath = options.stateFilePath;
+    this.#shutdownTimeoutMs = Number.isSafeInteger(options.shutdownTimeoutMs) && options.shutdownTimeoutMs !== undefined
+      && options.shutdownTimeoutMs >= 0
+      ? options.shutdownTimeoutMs
+      : 2_000;
+    this.#fileSystem = options.fileSystem ?? {
+      mkdir: (filePath) => mkdir(dirname(filePath), { recursive: true }),
+      readFile: (filePath) => readFile(filePath, "utf8"),
+      remove: (filePath) => rm(filePath, { force: true }),
+      writeFile: (filePath, value) => writeFile(filePath, value, "utf8"),
+    };
   }
 
   async initialize(): Promise<CloudAccountSnapshot> {
     if (this.#shuttingDown) return this.#setUnavailable();
     if (this.#stateFilePath === undefined) return this.snapshot();
     try {
-      const parsed = JSON.parse(await readFile(this.#stateFilePath, "utf8")) as unknown;
+      const parsed = JSON.parse(await this.#fileSystem.readFile(this.#stateFilePath)) as unknown;
+      if (this.#shuttingDown) return this.#setUnavailable();
       if (
         typeof parsed === "object" && parsed !== null
         && Object.keys(parsed).length === 2
@@ -71,11 +95,12 @@ export class MockCloudAccountService {
           error: null,
         });
       } else {
-        await rm(this.#stateFilePath, { force: true });
+        await this.#fileSystem.remove(this.#stateFilePath);
       }
     } catch (error) {
-      if (!isMissingFile(error)) await rm(this.#stateFilePath, { force: true }).catch(() => undefined);
+      if (!isMissingFile(error)) await this.#fileSystem.remove(this.#stateFilePath).catch(() => undefined);
     }
+    if (this.#shuttingDown) return this.#setUnavailable();
     return this.snapshot();
   }
 
@@ -94,19 +119,42 @@ export class MockCloudAccountService {
     return { status: "browser-opened" };
   }
 
-  async handleCallback(rawUrl: string): Promise<CloudAccountSnapshot> {
+  handleCallback(rawUrl: string): Promise<CloudAccountSnapshot> {
     if (this.#shuttingDown || this.#state.status !== "authorizing" || this.#callbackConsumed || rawUrl !== CALLBACK_URL) {
-      return this.snapshot();
+      return Promise.resolve(this.snapshot());
     }
     this.#callbackConsumed = true;
+    const operation = this.#completeCallback();
+    this.#pendingCallbacks.add(operation);
+    void operation.then(
+      () => this.#pendingCallbacks.delete(operation),
+      () => this.#pendingCallbacks.delete(operation),
+    );
+    return operation;
+  }
+
+  async #completeCallback(): Promise<CloudAccountSnapshot> {
     if (this.#stateFilePath !== undefined) {
       try {
-        await mkdir(dirname(this.#stateFilePath), { recursive: true });
-        await writeFile(this.#stateFilePath, JSON.stringify({ schemaVersion: 1, authenticated: true }), "utf8");
+        await this.#fileSystem.mkdir(this.#stateFilePath);
+        if (this.#shuttingDown) return this.snapshot();
+        await this.#fileSystem.writeFile(
+          this.#stateFilePath,
+          JSON.stringify({ schemaVersion: 1, authenticated: true }),
+        );
+        if (this.#shuttingDown) {
+          await this.#fileSystem.remove(this.#stateFilePath).catch(() => undefined);
+          return this.snapshot();
+        }
       } catch {
+        if (this.#shuttingDown) {
+          await this.#fileSystem.remove(this.#stateFilePath).catch(() => undefined);
+          return this.snapshot();
+        }
         // The E2E identity stays memory-only when its non-secret restart marker cannot be written.
       }
     }
+    if (this.#shuttingDown) return this.snapshot();
     this.#publish({ status: "authenticated", profile: PROFILE, persistence: "memory-only", error: null });
     return this.snapshot();
   }
@@ -121,7 +169,8 @@ export class MockCloudAccountService {
     if (this.#state.status === "offline-cached") {
       this.#publish({ status: "authenticated", profile: PROFILE, persistence: "memory-only", error: null });
     } else if (this.#state.status === "authenticated") {
-      if (this.#stateFilePath !== undefined) await rm(this.#stateFilePath, { force: true }).catch(() => undefined);
+      if (this.#stateFilePath !== undefined) await this.#fileSystem.remove(this.#stateFilePath).catch(() => undefined);
+      if (this.#shuttingDown) return this.#setUnavailable();
       this.#publish({
         status: "expired",
         profile: null,
@@ -133,7 +182,8 @@ export class MockCloudAccountService {
   }
 
   async logout(): Promise<CloudAccountSnapshot> {
-    if (this.#stateFilePath !== undefined) await rm(this.#stateFilePath, { force: true }).catch(() => undefined);
+    if (this.#stateFilePath !== undefined) await this.#fileSystem.remove(this.#stateFilePath).catch(() => undefined);
+    if (this.#shuttingDown) return this.#setUnavailable();
     this.#publish(SIGNED_OUT);
     return this.snapshot();
   }
@@ -144,10 +194,24 @@ export class MockCloudAccountService {
     return () => this.#listeners.delete(listener);
   }
 
-  async shutdown(): Promise<void> {
+  shutdown(): Promise<void> {
+    if (this.#shutdownPromise !== null) return this.#shutdownPromise;
+    const callbackWasPending = this.#pendingCallbacks.size > 0;
     this.#shuttingDown = true;
+    this.#callbackConsumed = true;
     this.#listeners.clear();
     this.#state = immutableSnapshot(UNAVAILABLE);
+    const pendingCallbacks = [...this.#pendingCallbacks];
+    this.#shutdownPromise = (async () => {
+      if (callbackWasPending && this.#stateFilePath !== undefined) {
+        await this.#fileSystem.remove(this.#stateFilePath).catch(() => undefined);
+      }
+      await waitForSettlement(pendingCallbacks, this.#shutdownTimeoutMs);
+      if (callbackWasPending && this.#stateFilePath !== undefined) {
+        await this.#fileSystem.remove(this.#stateFilePath).catch(() => undefined);
+      }
+    })();
+    return this.#shutdownPromise;
   }
 
   #setUnavailable(): CloudAccountSnapshot {
@@ -161,6 +225,22 @@ export class MockCloudAccountService {
       try { listener(this.snapshot()); } catch { /* Listener failure cannot change E2E state. */ }
     }
   }
+}
+
+async function waitForSettlement(operations: readonly Promise<unknown>[], timeoutMs: number): Promise<void> {
+  if (operations.length === 0) return;
+  const settlement = Promise.allSettled(operations).then(() => undefined);
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      resolve();
+    };
+    const timeout = setTimeout(finish, timeoutMs);
+    void settlement.then(finish);
+  });
 }
 
 function isMissingFile(error: unknown): boolean {
