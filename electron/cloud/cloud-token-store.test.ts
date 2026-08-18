@@ -1,0 +1,157 @@
+import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { CloudAccountProfile } from "./cloud-account-contract";
+import { CloudTokenStore, type PersistedCloudAccountV1 } from "./cloud-token-store";
+
+const profile: CloudAccountProfile = {
+  id: "user_123",
+  displayName: "王小明",
+  maskedEmail: "x***g@example.com",
+  plan: "free",
+  capabilities: ["cloudAccountV1"],
+  updatedAt: "2026-08-18T00:00:00.000Z",
+};
+
+const record: PersistedCloudAccountV1 = {
+  schemaVersion: 1,
+  refreshToken: "secret-refresh-token",
+  profile,
+};
+
+const createdDirectories: string[] = [];
+
+async function filePath(): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), "cloud-token-store-"));
+  createdDirectories.push(directory);
+  return join(directory, "cloud-account.bin");
+}
+
+function safeStorage(available = true) {
+  return {
+    isEncryptionAvailable: vi.fn(() => available),
+    encryptString: vi.fn((value: string) => Buffer.from(`encrypted:${Buffer.from(value).toString("base64")}`, "utf8")),
+    decryptString: vi.fn((value: Buffer) => {
+      const serialized = value.toString("utf8");
+      if (!serialized.startsWith("encrypted:")) throw new Error("decrypt failed secret-refresh-token");
+      return Buffer.from(serialized.slice("encrypted:".length), "base64").toString("utf8");
+    }),
+  };
+}
+
+afterEach(async () => {
+  const { rm } = await import("node:fs/promises");
+  await Promise.all(createdDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+});
+
+describe("CloudTokenStore", () => {
+  it("round trips only a strict schema-v1 record through encrypted bytes", async () => {
+    const path = await filePath();
+    const crypto = safeStorage();
+    const store = new CloudTokenStore({ filePath: path, safeStorage: crypto });
+
+    await expect(store.save(record)).resolves.toBe("saved");
+    expect(await readFile(path, "utf8")).toMatch(/^encrypted:/);
+    expect(await readFile(path, "utf8")).not.toContain("secret-refresh-token");
+    await expect(store.load()).resolves.toEqual(record);
+  });
+
+  it("writes a unique sibling partial and atomically renames it", async () => {
+    const path = await filePath();
+    const writes: string[] = [];
+    const renames: Array<[string, string]> = [];
+    const store = new CloudTokenStore({
+      filePath: path,
+      safeStorage: safeStorage(),
+      fileSystem: {
+        writeFile: async (target, data) => { writes.push(target); await writeFile(target, data); },
+        rename: async (source, target) => { renames.push([source, target]); await import("node:fs/promises").then((fs) => fs.rename(source, target)); },
+      },
+    });
+
+    await store.save(record);
+
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatch(/cloud-account\.bin\.[0-9a-f-]+\.partial$/);
+    expect(renames).toEqual([[writes[0]!, path]]);
+    expect(await readdir(join(path, ".."))).toEqual(["cloud-account.bin"]);
+  });
+
+  it("serializes concurrent saves through one file queue", async () => {
+    const path = await filePath();
+    let activeWrites = 0;
+    let maximumActiveWrites = 0;
+    const store = new CloudTokenStore({
+      filePath: path,
+      safeStorage: safeStorage(),
+      fileSystem: {
+        writeFile: async (target, data) => {
+          activeWrites += 1;
+          maximumActiveWrites = Math.max(maximumActiveWrites, activeWrites);
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          await writeFile(target, data);
+          activeWrites -= 1;
+        },
+      },
+    });
+    const rotated = { ...record, refreshToken: "rotated-refresh-token" };
+
+    await Promise.all([store.save(record), store.save(rotated)]);
+
+    expect(maximumActiveWrites).toBe(1);
+    await expect(store.load()).resolves.toEqual(rotated);
+  });
+
+  it("rejects extra persisted fields and physically deletes final and partial state", async () => {
+    const path = await filePath();
+    const crypto = safeStorage();
+    const partial = `${path}.stale.partial`;
+    await writeFile(path, crypto.encryptString(JSON.stringify({ ...record, accessToken: "must-not-persist" })));
+    await writeFile(partial, "stale");
+    const store = new CloudTokenStore({ filePath: path, safeStorage: crypto });
+
+    await expect(store.load()).resolves.toBeNull();
+    await expect(readdir(join(path, ".."))).resolves.toEqual([]);
+  });
+
+  it.each(["decrypt", "parse"])("physically clears state after a %s failure without leaking token values", async (failure) => {
+    const path = await filePath();
+    const crypto = safeStorage();
+    const partial = `${path}.stale.partial`;
+    await writeFile(path, failure === "decrypt" ? "corrupt secret-refresh-token" : crypto.encryptString("not-json secret-refresh-token"));
+    await writeFile(partial, "stale secret-refresh-token");
+    const store = new CloudTokenStore({ filePath: path, safeStorage: crypto });
+
+    try {
+      await store.load();
+    } catch (error) {
+      expect(String(error)).not.toContain("secret-refresh-token");
+    }
+    await expect(readdir(join(path, ".."))).resolves.toEqual([]);
+  });
+
+  it("retains a memory-only session and writes no file when encryption is unavailable", async () => {
+    const path = await filePath();
+    const store = new CloudTokenStore({ filePath: path, safeStorage: safeStorage(false) });
+
+    expect(store.availability()).toBe("memory-only");
+    await expect(store.save(record)).resolves.toBe("memory-only");
+    await expect(store.load()).resolves.toEqual(record);
+    await expect(readdir(join(path, ".."))).resolves.toEqual([]);
+  });
+
+  it("clear removes the final file, every sibling partial, and its memory record", async () => {
+    const path = await filePath();
+    const store = new CloudTokenStore({ filePath: path, safeStorage: safeStorage() });
+    await store.save(record);
+    await writeFile(`${path}.one.partial`, "stale");
+    await writeFile(`${path}.two.partial`, "stale");
+
+    await store.clear();
+
+    await expect(store.load()).resolves.toBeNull();
+    await expect(readdir(join(path, ".."))).resolves.toEqual([]);
+  });
+});
