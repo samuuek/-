@@ -142,6 +142,81 @@ describe("CloudTokenStore", () => {
     await expect(readdir(join(path, ".."))).resolves.toEqual([]);
   });
 
+  it("physically removes stale encrypted state before switching to memory-only", async () => {
+    const path = await filePath();
+    let available = true;
+    const crypto = safeStorage();
+    crypto.isEncryptionAvailable.mockImplementation(() => available);
+    const store = new CloudTokenStore({ filePath: path, safeStorage: crypto });
+    await store.save(record);
+    await writeFile(`${path}.stale.partial`, "stale");
+
+    available = false;
+    const replacement = { ...record, refreshToken: "memory-only-replacement" };
+
+    await expect(store.save(replacement)).resolves.toBe("memory-only");
+    await expect(store.load()).resolves.toEqual(replacement);
+    await expect(readdir(join(path, ".."))).resolves.toEqual([]);
+  });
+
+  it.each(["encryption", "write"] as const)(
+    "physically invalidates old final and partial state after a failed replacement %s",
+    async (failure) => {
+      const path = await filePath();
+      const crypto = safeStorage();
+      let writes = 0;
+      const store = new CloudTokenStore({
+        filePath: path,
+        safeStorage: crypto,
+        fileSystem: failure === "write" ? {
+          writeFile: async (target, data) => {
+            writes += 1;
+            if (writes === 2) throw new Error("write failed memory-only-replacement");
+            await writeFile(target, data);
+          },
+        } : undefined,
+      });
+      await store.save(record);
+      await writeFile(`${path}.stale.partial`, "stale");
+      if (failure === "encryption") {
+        crypto.encryptString.mockImplementationOnce(() => {
+          throw new Error("encryption failed memory-only-replacement");
+        });
+      }
+
+      let failureText = "";
+      try {
+        await store.save({ ...record, refreshToken: "memory-only-replacement" });
+      } catch (error) {
+        failureText = String(error);
+      }
+
+      expect(failureText).toBe("Error: Cloud account could not be stored securely");
+      expect(failureText).not.toContain("memory-only-replacement");
+      await expect(readdir(join(path, ".."))).resolves.toEqual([]);
+    },
+  );
+
+  it("reports an invalidation failure instead of claiming a safe memory-only transition", async () => {
+    const path = await filePath();
+    const crypto = safeStorage();
+    const store = new CloudTokenStore({
+      filePath: path,
+      safeStorage: crypto,
+      fileSystem: {
+        rm: async () => { throw new Error("delete failed secret-refresh-token"); },
+      },
+    });
+    await store.save(record);
+    crypto.encryptString.mockImplementationOnce(() => {
+      throw new Error("encryption failed replacement-refresh-token");
+    });
+
+    await expect(store.save({ ...record, refreshToken: "replacement-refresh-token" }))
+      .rejects.toThrow("Cloud account storage could not be invalidated");
+    await expect(store.load()).resolves.toEqual(record);
+  });
+
   it("clear removes the final file, every sibling partial, and its memory record", async () => {
     const path = await filePath();
     const store = new CloudTokenStore({ filePath: path, safeStorage: safeStorage() });

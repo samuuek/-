@@ -20,6 +20,14 @@ export interface PersistedCloudAccountV1 {
   profile: CloudAccountProfile;
 }
 
+export class CloudTokenStoreInvalidationError extends Error {
+  override readonly name = "CloudTokenStoreInvalidationError";
+
+  constructor() {
+    super("Cloud account storage could not be invalidated");
+  }
+}
+
 interface SafeStorageLike {
   isEncryptionAvailable(): boolean;
   encryptString(value: string): Buffer;
@@ -122,7 +130,15 @@ export class CloudTokenStore {
         throw new Error("Cloud account record is invalid");
       }
       this.#memoryRecord = cloneRecord(parsed);
-      if (this.availability() === "memory-only") return "memory-only";
+      if (this.availability() === "memory-only") {
+        try {
+          await this.#clearFiles();
+        } catch {
+          this.#memoryRecord = null;
+          throw new CloudTokenStoreInvalidationError();
+        }
+        return "memory-only";
+      }
 
       const partialPath = `${this.#filePath}.${this.#randomUUID()}.partial`;
       try {
@@ -131,7 +147,12 @@ export class CloudTokenStore {
         await this.#fileSystem.rename(partialPath, this.#filePath);
         return "saved";
       } catch {
-        await this.#remove(partialPath);
+        try {
+          await this.#clearFiles();
+        } catch {
+          this.#memoryRecord = null;
+          throw new CloudTokenStoreInvalidationError();
+        }
         throw new Error("Cloud account could not be stored securely");
       }
     });
@@ -170,14 +191,6 @@ export class CloudTokenStore {
       await Promise.all(targets.map((target) => this.#fileSystem.rm(target, { force: true })));
     } catch {
       throw new Error("Cloud account storage could not be cleared");
-    }
-  }
-
-  async #remove(path: string): Promise<void> {
-    try {
-      await this.#fileSystem.rm(path, { force: true });
-    } catch {
-      // Preserve the original sanitized save failure.
     }
   }
 }

@@ -70,6 +70,8 @@ async function harness(options: {
   encrypted?: boolean;
   http?: ReturnType<typeof httpClient>;
   openBrowser?: (url: string) => Promise<void>;
+  nowMs?: () => number;
+  shutdownDrainTimeoutMs?: number;
 } = {}) {
   const persisted = await tokenStore(options.encrypted ?? true);
   const opened: string[] = [];
@@ -81,7 +83,8 @@ async function harness(options: {
     tokenStore: persisted.store,
     openBrowser: options.openBrowser ?? (async (url) => { opened.push(url); }),
     randomBytes: (size) => Buffer.alloc(size, ++randomValue),
-    nowMs: () => Date.parse("2026-08-18T00:00:00.000Z"),
+    nowMs: options.nowMs ?? (() => Date.parse("2026-08-18T00:00:00.000Z")),
+    shutdownDrainTimeoutMs: options.shutdownDrainTimeoutMs,
   });
   return { ...persisted, service, client, opened };
 }
@@ -95,6 +98,7 @@ async function callback(service: CloudAccountService, opened: string[]) {
 }
 
 afterEach(async () => {
+  vi.useRealTimers();
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
@@ -118,6 +122,19 @@ describe("CloudAccountService login", () => {
     await expect(service.startLogin()).resolves.toEqual({ status: "busy" });
     expect(new URL(opened[0]!).searchParams.get("code_challenge_method")).toBe("S256");
     await expect(service.cancelLogin()).resolves.toMatchObject({ status: "signed-out", error: null });
+  });
+
+  it("invalidates an expired authorization transaction and opens a fresh login", async () => {
+    let nowMs = Date.parse("2026-08-18T00:00:00.000Z");
+    const { service, opened } = await harness({ nowMs: () => nowMs });
+    await expect(service.startLogin()).resolves.toEqual({ status: "browser-opened" });
+
+    nowMs += 5 * 60 * 1_000;
+
+    await expect(service.startLogin()).resolves.toEqual({ status: "browser-opened" });
+    expect(opened).toHaveLength(2);
+    expect(new URL(opened[0]!).searchParams.get("state"))
+      .not.toBe(new URL(opened[1]!).searchParams.get("state"));
   });
 
   it("accepts one valid callback, fetches a profile, and persists only the refresh session", async () => {
@@ -150,14 +167,14 @@ describe("CloudAccountService login", () => {
   });
 
   it.each([
-    ["exchange", { exchangeCode: async () => { throw new CloudHttpClientError("unavailable"); } }],
-    ["profile", { getProfile: async () => { throw new CloudHttpClientError("invalid-response"); } }],
-  ] as const)("sanitizes a %s failure and does not retain credentials", async (_name, override) => {
+    ["exchange", { exchangeCode: async () => { throw new CloudHttpClientError("unavailable"); } }, "Cloud service is unavailable"],
+    ["profile", { getProfile: async () => { throw new CloudHttpClientError("invalid-response"); } }, "Cloud sign-in could not be completed"],
+  ] as const)("sanitizes a %s failure and does not retain credentials", async (_name, override, expectedError) => {
     const { service, opened, store } = await harness({ http: httpClient(override) });
 
     const result = await callback(service, opened);
 
-    expect(result).toMatchObject({ status: "unavailable", profile: null, error: "Cloud sign-in could not be completed" });
+    expect(result).toMatchObject({ status: "unavailable", profile: null, error: expectedError });
     expect(JSON.stringify(result)).not.toContain("secret-");
     await expect(store.load()).resolves.toBeNull();
   });
@@ -171,6 +188,62 @@ describe("CloudAccountService login", () => {
     });
     await expect(readdir(join(filePath, ".."))).resolves.toEqual([]);
   });
+
+  it("does not report authenticated memory-only when stale-state invalidation fails", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "cloud-account-service-"));
+    directories.push(directory);
+    const store = new CloudTokenStore({
+      filePath: join(directory, "cloud-account.bin"),
+      safeStorage: encryption(),
+      fileSystem: {
+        writeFile: async () => { throw new Error("write failed secret-refresh-token"); },
+        rm: async () => { throw new Error("delete failed secret-refresh-token"); },
+      },
+    });
+    const opened: string[] = [];
+    let randomValue = 0;
+    const service = new CloudAccountService({
+      config, httpClient: httpClient(), tokenStore: store,
+      openBrowser: async (url) => { opened.push(url); },
+      randomBytes: (size) => Buffer.alloc(size, ++randomValue),
+      nowMs: () => Date.parse("2026-08-18T00:00:00.000Z"),
+    });
+
+    const result = await callback(service, opened);
+
+    expect(result).toEqual({
+      status: "unavailable", profile: null, persistence: "encrypted", error: "Cloud sign-in could not be completed",
+    });
+    expect(JSON.stringify(result)).not.toContain("secret-refresh-token");
+  });
+
+  it.each(["exchange", "profile"] as const)(
+    "preserves a cached session as offline-cached after a re-login %s network failure",
+    async (failure) => {
+      const { service, opened, client, store } = await harness();
+      await callback(service, opened);
+      if (failure === "exchange") {
+        vi.mocked(client.exchangeCode).mockRejectedValueOnce(new CloudHttpClientError("unavailable"));
+      } else {
+        vi.mocked(client.getProfile).mockRejectedValueOnce(new CloudHttpClientError("timeout"));
+      }
+      await service.startLogin();
+      const authorization = new URL(opened.at(-1)!);
+
+      const result = await service.handleCallback(
+        `video-inspiration-radar://oauth/callback?code=new-secret-code&state=${authorization.searchParams.get("state")}`,
+      );
+
+      expect(result).toEqual({
+        status: "offline-cached",
+        profile,
+        persistence: "encrypted",
+        error: "Cloud service is unavailable",
+      });
+      expect(JSON.stringify(result)).not.toContain("new-secret-code");
+      await expect(store.load()).resolves.toEqual({ schemaVersion: 1, refreshToken: "secret-refresh-token", profile });
+    },
+  );
 });
 
 describe("CloudAccountService refresh and logout", () => {
@@ -225,6 +298,31 @@ describe("CloudAccountService refresh and logout", () => {
     await expect(readdir(join(persisted.filePath, ".."))).resolves.toEqual([]);
   });
 
+  it.each([
+    ["invalid response", new CloudHttpClientError("invalid-response")],
+    ["unexpected failure", new Error("unexpected secret-refresh-token failure")],
+  ] as const)("preserves persisted credentials without reporting expired after an %s", async (_name, failure) => {
+    const persisted = await tokenStore();
+    const saved = { schemaVersion: 1 as const, refreshToken: "old-refresh-token", profile };
+    await persisted.store.save(saved);
+    const client = httpClient({ refresh: async () => { throw failure; } });
+    const service = new CloudAccountService({
+      config, httpClient: client, tokenStore: persisted.store,
+      openBrowser: async () => undefined, randomBytes: (size) => Buffer.alloc(size), nowMs: () => 1,
+    });
+
+    const result = await service.initialize();
+
+    expect(result).toEqual({
+      status: "unavailable",
+      profile,
+      persistence: "encrypted",
+      error: "Cloud sign-in could not be completed",
+    });
+    expect(JSON.stringify(result)).not.toContain("secret-refresh-token");
+    await expect(persisted.store.load()).resolves.toEqual(saved);
+  });
+
   it("revokes best-effort and always clears local credentials on logout", async () => {
     let revoked = false;
     const client = httpClient({ revoke: async () => { revoked = true; throw new CloudHttpClientError("unavailable"); } });
@@ -236,6 +334,46 @@ describe("CloudAccountService refresh and logout", () => {
     });
     expect(revoked).toBe(true);
     await expect(store.load()).resolves.toBeNull();
+  });
+
+  it("refreshes an offline-cached session to revoke it before clearing logout state", async () => {
+    const persisted = await tokenStore();
+    await persisted.store.save({ schemaVersion: 1, refreshToken: "old-refresh-token", profile });
+    const client = httpClient();
+    vi.mocked(client.refresh).mockRejectedValueOnce(new CloudHttpClientError("unavailable"));
+    const service = new CloudAccountService({
+      config, httpClient: client, tokenStore: persisted.store,
+      openBrowser: async () => undefined, randomBytes: (size) => Buffer.alloc(size), nowMs: () => 1,
+    });
+    await expect(service.initialize()).resolves.toMatchObject({ status: "offline-cached" });
+
+    await expect(service.logout()).resolves.toMatchObject({ status: "signed-out", profile: null });
+
+    expect(client.revoke).toHaveBeenCalledWith({
+      accessToken: "secret-access-token",
+      refreshToken: "rotated-refresh-token",
+      signal: expect.any(AbortSignal),
+    });
+    await expect(persisted.store.load()).resolves.toBeNull();
+  });
+
+  it("still clears an offline-cached logout when access-token reacquisition is unavailable", async () => {
+    const persisted = await tokenStore();
+    await persisted.store.save({ schemaVersion: 1, refreshToken: "old-refresh-token", profile });
+    const client = httpClient();
+    vi.mocked(client.refresh).mockRejectedValue(new CloudHttpClientError("unavailable"));
+    const service = new CloudAccountService({
+      config, httpClient: client, tokenStore: persisted.store,
+      openBrowser: async () => undefined, randomBytes: (size) => Buffer.alloc(size), nowMs: () => 1,
+    });
+    await expect(service.initialize()).resolves.toMatchObject({ status: "offline-cached" });
+
+    const result = await service.logout();
+
+    expect(result).toEqual({ status: "signed-out", profile: null, persistence: "encrypted", error: null });
+    expect(client.revoke).not.toHaveBeenCalled();
+    expect(JSON.stringify(result)).not.toContain("old-refresh-token");
+    await expect(persisted.store.load()).resolves.toBeNull();
   });
 });
 
@@ -279,5 +417,86 @@ describe("CloudAccountService lifecycle", () => {
     expect(JSON.stringify(events)).not.toContain("secret-access-token");
     expect(JSON.stringify(events)).not.toContain("secret-refresh-token");
     expect(events.at(-1)).toMatchObject({ status: "authenticated" });
+  });
+
+  it("returns at the absolute drain deadline and consumes a non-cooperative HTTP rejection", async () => {
+    vi.useFakeTimers();
+    let requestStarted = false;
+    let rejectRequest!: (reason: unknown) => void;
+    const client = httpClient({
+      exchangeCode: () => {
+        requestStarted = true;
+        return new Promise<OAuthTokens>((_resolve, reject) => { rejectRequest = reject; });
+      },
+    });
+    const { service, opened } = await harness({ http: client, shutdownDrainTimeoutMs: 2_000 });
+    await service.startLogin();
+    const authorization = new URL(opened[0]!);
+    const pending = service.handleCallback(
+      `video-inspiration-radar://oauth/callback?code=late-secret-code&state=${authorization.searchParams.get("state")}`,
+    );
+    await Promise.resolve();
+    expect(requestStarted).toBe(true);
+    let shutdownFinished = false;
+    const shutdown = service.shutdown().then(() => { shutdownFinished = true; });
+
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(shutdownFinished).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await shutdown;
+
+    expect(shutdownFinished).toBe(true);
+    expect(service.snapshot()).toMatchObject({ status: "signed-out", profile: null });
+    expect(vi.getTimerCount()).toBe(0);
+    rejectRequest(new Error("late rejection with late-secret-code"));
+    await expect(pending).resolves.toMatchObject({ status: "signed-out", profile: null });
+    expect(service.snapshot()).toMatchObject({ status: "signed-out", profile: null });
+  });
+
+  it("returns at the drain deadline when the browser opener ignores abort and ignores its late rejection", async () => {
+    vi.useFakeTimers();
+    let browserStarted = false;
+    let rejectBrowser!: (reason: unknown) => void;
+    const openBrowser = () => {
+      browserStarted = true;
+      return new Promise<void>((_resolve, reject) => { rejectBrowser = reject; });
+    };
+    const { service } = await harness({ openBrowser, shutdownDrainTimeoutMs: 2_000 });
+    const login = service.startLogin();
+    await Promise.resolve();
+    expect(browserStarted).toBe(true);
+
+    const shutdown = service.shutdown();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await shutdown;
+
+    expect(service.snapshot()).toMatchObject({ status: "signed-out", profile: null });
+    rejectBrowser(new Error("late browser rejection secret-state"));
+    await expect(login).resolves.toEqual({ status: "unavailable" });
+    expect(service.snapshot()).toMatchObject({ status: "signed-out", profile: null });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("disposes the in-memory session on shutdown without deleting restart credentials", async () => {
+    const persisted = await tokenStore();
+    await persisted.store.save({ schemaVersion: 1, refreshToken: "restart-refresh-token", profile });
+    const service = new CloudAccountService({
+      config, httpClient: httpClient(), tokenStore: persisted.store,
+      openBrowser: async () => undefined, randomBytes: (size) => Buffer.alloc(size), nowMs: () => 1,
+    });
+    await expect(service.initialize()).resolves.toMatchObject({ status: "authenticated" });
+
+    await service.shutdown();
+
+    expect(service.snapshot()).toEqual({
+      status: "signed-out", profile: null, persistence: "encrypted", error: null,
+    });
+    await expect(readdir(join(persisted.filePath, ".."))).resolves.toEqual(["cloud-account.bin"]);
+    const restarted = new CloudAccountService({
+      config, httpClient: httpClient(), tokenStore: persisted.store,
+      openBrowser: async () => undefined, randomBytes: (size) => Buffer.alloc(size), nowMs: () => 1,
+    });
+    await expect(restarted.initialize()).resolves.toMatchObject({ status: "authenticated", profile });
+    await restarted.shutdown();
   });
 });

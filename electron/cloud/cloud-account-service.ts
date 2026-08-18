@@ -15,7 +15,10 @@ import {
   parseOAuthCallback,
   type OAuthTransaction,
 } from "./oauth-pkce";
-import { CloudTokenStore } from "./cloud-token-store";
+import {
+  CloudTokenStore,
+  CloudTokenStoreInvalidationError,
+} from "./cloud-token-store";
 
 export interface CloudAccountSnapshot {
   status: CloudAccountStatus;
@@ -38,8 +41,10 @@ interface CloudAccountServiceOptions {
   openBrowser(url: string): Promise<void>;
   randomBytes(size: number): Buffer;
   nowMs(): number;
+  shutdownDrainTimeoutMs?: number;
 }
 
+const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS = 2_000;
 const SHUTDOWN_ERROR = "Cloud account service is shut down";
 const SIGN_IN_ERROR = "Cloud sign-in could not be completed";
 const SIGN_IN_UNAVAILABLE = "Cloud sign-in is unavailable";
@@ -76,6 +81,7 @@ export class CloudAccountService {
   readonly #openBrowser: (url: string) => Promise<void>;
   readonly #randomBytes: (size: number) => Buffer;
   readonly #nowMs: () => number;
+  readonly #shutdownDrainTimeoutMs: number;
   readonly #listeners = new Set<(snapshot: CloudAccountSnapshot) => void>();
   #state: CloudAccountSnapshot;
   #transaction: OAuthTransaction | null = null;
@@ -84,6 +90,7 @@ export class CloudAccountService {
   #queue: Promise<void> = Promise.resolve();
   #activeController: AbortController | null = null;
   #shutdownRequested = false;
+  #shutdownPromise: Promise<void> | null = null;
 
   constructor(options: CloudAccountServiceOptions) {
     this.#config = options.config;
@@ -92,6 +99,10 @@ export class CloudAccountService {
     this.#openBrowser = options.openBrowser;
     this.#randomBytes = options.randomBytes;
     this.#nowMs = options.nowMs;
+    this.#shutdownDrainTimeoutMs = options.shutdownDrainTimeoutMs ?? DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS;
+    if (!Number.isFinite(this.#shutdownDrainTimeoutMs) || this.#shutdownDrainTimeoutMs < 0) {
+      throw new Error("Cloud account shutdown deadline is invalid");
+    }
     this.#state = {
       status: "signed-out",
       profile: null,
@@ -109,6 +120,7 @@ export class CloudAccountService {
         this.#clearMemory();
         return this.#publish("unavailable", null, SIGN_IN_UNAVAILABLE);
       }
+      if (this.#operationStopped(signal)) return this.snapshot();
       if (persisted === null) {
         this.#clearMemory();
         return this.#publish("signed-out", null, null);
@@ -125,11 +137,15 @@ export class CloudAccountService {
 
   startLogin(): Promise<{ status: "browser-opened" | "busy" | "unavailable" }> {
     return this.#mutate(async () => {
+      const nowMs = this.#nowMs();
+      if (this.#transaction !== null && nowMs >= this.#transaction.expiresAtMs) {
+        this.#transaction = null;
+      }
       if (this.#transaction !== null) return { status: "busy" };
       let transaction: OAuthTransaction;
       let authorizationUrl: string;
       try {
-        transaction = createOAuthTransaction({ randomBytes: this.#randomBytes, nowMs: this.#nowMs });
+        transaction = createOAuthTransaction({ randomBytes: this.#randomBytes, nowMs: () => nowMs });
         authorizationUrl = buildAuthorizationUrl(this.#config, transaction);
       } catch {
         this.#publish("unavailable", this.#state.profile, SIGN_IN_UNAVAILABLE);
@@ -140,8 +156,10 @@ export class CloudAccountService {
       this.#publish("authorizing", this.#state.profile, null);
       try {
         await this.#openBrowser(authorizationUrl);
+        if (this.#shutdownRequested) return { status: "unavailable" };
         return { status: "browser-opened" };
       } catch {
+        if (this.#shutdownRequested) return { status: "unavailable" };
         this.#transaction = null;
         this.#publish("unavailable", this.#state.profile, SIGN_IN_UNAVAILABLE);
         return { status: "unavailable" };
@@ -167,10 +185,13 @@ export class CloudAccountService {
 
       try {
         const tokens = await this.#httpClient.exchangeCode({ code, verifier: transaction.verifier, signal });
+        this.#ensureOperationActive(signal);
         const account = await this.#httpClient.getProfile({ accessToken: tokens.accessToken, signal });
+        this.#ensureOperationActive(signal);
+        await this.#persist(tokens.refreshToken, account, signal);
+        this.#ensureOperationActive(signal);
         this.#accessToken = tokens.accessToken;
         this.#refreshToken = tokens.refreshToken;
-        await this.#persist(tokens.refreshToken, account);
         return this.#publish("authenticated", account, null);
       } catch (error) {
         return this.#loginFailure(error);
@@ -192,13 +213,20 @@ export class CloudAccountService {
   logout(): Promise<CloudAccountSnapshot> {
     return this.#mutate(async (signal) => {
       this.#transaction = null;
-      if (this.#accessToken !== null && this.#refreshToken !== null) {
+      let accessToken = this.#accessToken;
+      let refreshToken = this.#refreshToken;
+      if (accessToken === null && refreshToken !== null) {
         try {
-          await this.#httpClient.revoke({
-            accessToken: this.#accessToken,
-            refreshToken: this.#refreshToken,
-            signal,
-          });
+          const refreshed = await this.#httpClient.refresh({ refreshToken, signal });
+          accessToken = refreshed.accessToken;
+          refreshToken = refreshed.refreshToken;
+        } catch {
+          // Access-token reacquisition is best-effort during logout.
+        }
+      }
+      if (accessToken !== null && refreshToken !== null) {
+        try {
+          await this.#httpClient.revoke({ accessToken, refreshToken, signal });
         } catch {
           // Revocation is deliberately best-effort; local credentials are always removed.
         }
@@ -216,16 +244,23 @@ export class CloudAccountService {
     return () => this.#listeners.delete(listener);
   }
 
-  async shutdown(): Promise<void> {
-    if (this.#shutdownRequested) {
-      await this.#queue;
-      return;
-    }
+  shutdown(): Promise<void> {
+    if (this.#shutdownPromise !== null) return this.#shutdownPromise;
     this.#shutdownRequested = true;
     this.#transaction = null;
     this.#activeController?.abort();
-    await this.#queue;
+    this.#clearMemory();
     this.#listeners.clear();
+    this.#state = {
+      status: "signed-out",
+      profile: null,
+      persistence: this.#state.persistence,
+      error: null,
+    };
+    const drain = this.#queue;
+    void drain.catch(() => undefined);
+    this.#shutdownPromise = this.#boundedDrain(drain);
+    return this.#shutdownPromise;
   }
 
   async #refreshCurrent(signal: AbortSignal): Promise<CloudAccountSnapshot> {
@@ -236,51 +271,70 @@ export class CloudAccountService {
 
     try {
       const tokens = await this.#httpClient.refresh({ refreshToken: this.#refreshToken, signal });
+      this.#ensureOperationActive(signal);
       const account = await this.#httpClient.getProfile({ accessToken: tokens.accessToken, signal });
+      this.#ensureOperationActive(signal);
+      await this.#persist(tokens.refreshToken, account, signal);
+      this.#ensureOperationActive(signal);
       this.#accessToken = tokens.accessToken;
       this.#refreshToken = tokens.refreshToken;
-      await this.#persist(tokens.refreshToken, account);
       return this.#publish("authenticated", account, null);
     } catch (error) {
-      if (isAbort(error) && this.#shutdownRequested) {
-        this.#accessToken = null;
-        return this.#publish(this.#state.profile === null ? "signed-out" : "offline-cached", this.#state.profile, null);
+      if (this.#shutdownRequested || (isAbort(error) && signal.aborted)) {
+        this.#clearMemory();
+        return this.snapshot();
       }
       if (isNetworkFailure(error) && this.#state.profile !== null) {
         this.#accessToken = null;
         return this.#publish("offline-cached", this.#state.profile, SERVICE_UNAVAILABLE);
       }
-      this.#clearMemory();
-      await this.#clearStoreIgnoringFailure();
-      return this.#publish(
-        isAuthenticationRejection(error) ? "expired" : "expired",
-        null,
-        isAuthenticationRejection(error) ? AUTHORIZATION_EXPIRED : SIGN_IN_ERROR,
-      );
+      if (isAuthenticationRejection(error)) {
+        this.#clearMemory();
+        await this.#clearStoreIgnoringFailure();
+        return this.#publish("expired", null, AUTHORIZATION_EXPIRED);
+      }
+      this.#accessToken = null;
+      return this.#publish("unavailable", this.#state.profile, SIGN_IN_ERROR);
     }
   }
 
   async #loginFailure(error: unknown): Promise<CloudAccountSnapshot> {
-    this.#clearMemory();
-    await this.#clearStoreIgnoringFailure();
-    if (isAbort(error) && this.#shutdownRequested) {
-      return this.#publish("signed-out", null, null);
+    if (this.#shutdownRequested) {
+      this.#clearMemory();
+      return this.snapshot();
     }
     if (isAuthenticationRejection(error)) {
+      this.#clearMemory();
+      await this.#clearStoreIgnoringFailure();
       return this.#publish("expired", null, AUTHORIZATION_EXPIRED);
     }
-    return this.#publish("unavailable", null, SIGN_IN_ERROR);
+    this.#accessToken = null;
+    if (isNetworkFailure(error) && this.#refreshToken !== null && this.#state.profile !== null) {
+      return this.#publish("offline-cached", this.#state.profile, SERVICE_UNAVAILABLE);
+    }
+    return this.#publish(
+      "unavailable",
+      this.#state.profile,
+      isNetworkFailure(error) ? SERVICE_UNAVAILABLE : SIGN_IN_ERROR,
+    );
   }
 
-  async #persist(refreshToken: string, account: CloudAccountProfile): Promise<void> {
+  async #persist(
+    refreshToken: string,
+    account: CloudAccountProfile,
+    signal: AbortSignal,
+  ): Promise<void> {
     try {
       const result = await this.#tokenStore.save({
         schemaVersion: 1,
         refreshToken,
         profile: account,
       });
+      this.#ensureOperationActive(signal);
       this.#state.persistence = result === "saved" ? "encrypted" : "memory-only";
-    } catch {
+    } catch (error) {
+      this.#ensureOperationActive(signal);
+      if (error instanceof CloudTokenStoreInvalidationError) throw error;
       this.#state.persistence = "memory-only";
     }
   }
@@ -301,6 +355,35 @@ export class CloudAccountService {
       await this.#tokenStore.clear();
     } catch {
       // The token store already sanitizes failures; state still fails closed in memory.
+    }
+  }
+
+  #operationStopped(signal: AbortSignal): boolean {
+    return this.#shutdownRequested || signal.aborted;
+  }
+
+  #ensureOperationActive(signal: AbortSignal): void {
+    if (this.#operationStopped(signal)) throw new CloudHttpClientError("aborted");
+  }
+
+  async #boundedDrain(drain: Promise<void>): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, this.#shutdownDrainTimeoutMs);
+    });
+    try {
+      await Promise.race([drain, deadline]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      this.#transaction = null;
+      this.#clearMemory();
+      this.#listeners.clear();
+      this.#state = {
+        status: "signed-out",
+        profile: null,
+        persistence: this.#state.persistence,
+        error: null,
+      };
     }
   }
 
