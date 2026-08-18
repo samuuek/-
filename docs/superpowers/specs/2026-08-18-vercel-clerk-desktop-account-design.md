@@ -78,6 +78,7 @@ Vercel 日志只记录固定事件、固定错误码、耗时和 HTTP 状态，�
 鉴权路由：
 
 - `GET /api/v1/me`：返回严格版本化的账号资料。
+- `POST /api/v1/logout`：验证当前 OAuth access token，并使用仅存在于 Vercel 的 Clerk 服务端权限撤销对应 refresh token；无论云端撤销是否成功，桌面端都清除本地令牌。
 
 `/api/v1/me` 的响应固定为：
 
@@ -110,7 +111,7 @@ Vercel 日志只记录固定事件、固定错误码、耗时和 HTTP 状态，�
 - 在主进程交换令牌，并调用 Vercel `/api/v1/me`；
 - 访问令牌只保存在内存；刷新令牌使用 Electron `safeStorage` 加密后落盘；
 - `safeStorage` 不可用时不持久化刷新令牌，退出后需要重新登录；
-- 登出时撤销可撤销的令牌并物理删除本地令牌文件和缓存资料。
+- 登出时通过受保护的 Vercel `/api/v1/logout` 请求撤销 refresh token，并物理删除本地令牌文件和缓存资料；请求正文和令牌不进入日志。
 
 应用必须取得单实例锁。第二实例收到 OAuth 回调时只把经过严格解析的回调转交给主实例，然后退出。普通外部参数不能触发测试账号或跳过 `state`/PKCE 校验。
 
@@ -154,6 +155,7 @@ Vercel 日志只记录固定事件、固定错误码、耗时和 HTTP 状态，�
 - OAuth `state`、PKCE verifier 和授权码不会写入日志或渲染器状态。
 - API 请求使用 `Authorization: Bearer`，不使用跨域 Cookie。
 - Vercel Functions 对令牌验证失败统一返回固定错误码，不区分用户是否存在。
+- `/api/v1/logout` 只接受当前有效的 OAuth access token 和严格单字段 refresh-token 请求，服务端调用 Clerk Backend API 撤销授权；Vercel 不保存该请求正文。
 - 正式包构建验证器拒绝 mock 身份提供者、测试密钥、测试路由、源码映射和调试开关。
 - E2E 身份替身只允许存在于独立 E2E-only 构建，正式包的命令行参数和环境变量不能启用它。
 
@@ -181,6 +183,7 @@ Vercel 日志只记录固定事件、固定错误码、耗时和 HTTP 状态，�
 集成测试：
 
 - Vercel `/health` 和带有效/无效/过期 Clerk 令牌的 `/me`；
+- Vercel `/logout` 的当前用户校验、严格请求、Clerk 撤销调用及不记录令牌；
 - Clerk 原始资料到白名单响应的映射；
 - 桌面端登录、刷新、离线缓存、过期和登出状态机；
 - 软件账号状态不会改变抖音/小红书本地登录状态。
@@ -208,7 +211,7 @@ Vercel 日志只记录固定事件、固定错误码、耗时和 HTTP 状态，�
 
 - 使用当前已认证的 Vercel 团队创建一个新项目，项目根目录为 `cloud/`。
 - Vercel Preview 与 Production 使用不同 Clerk 实例或不同 OAuth 应用与回调地址。
-- `CLERK_SECRET_KEY` 只存 Vercel 环境变量；桌面包只包含公共 Client ID、Issuer 和 API Base URL。
+- `CLERK_SECRET_KEY` 和 `CLERK_OAUTH_APPLICATION_ID` 只存 Vercel 环境变量；桌面包只包含公共 Client ID、Issuer、授权/令牌端点和 API Base URL。
 - 所有生产域名、Issuer、Client ID 在构建时固定并由打包测试验证，不允许运行时任意覆盖。
 - 部署前检查 Vercel/Clerk 环境变量名称，只验证存在性，不打印值。
 - 正式发布前完成人工登录、撤销、离线、升级安装和日志敏感信息检查。
