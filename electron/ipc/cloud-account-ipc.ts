@@ -1,4 +1,4 @@
-import type { IpcMain, IpcMainInvokeEvent, WebContents } from "electron";
+import type { IpcMain, IpcMainInvokeEvent } from "electron";
 
 import type { CloudAccountProfile } from "../cloud/cloud-account-contract";
 import type { CloudAccountService, CloudAccountSnapshot } from "../cloud/cloud-account-service";
@@ -21,7 +21,7 @@ type CloudAccountIpcService = Pick<
 interface CloudAccountIpcOptions {
   ipcMain: Pick<IpcMain, "handle">;
   service: CloudAccountIpcService;
-  isTrustedSender(event: IpcMainInvokeEvent): boolean;
+  isTrustedSender(event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">): boolean;
 }
 
 function sanitizedProfile(profile: CloudAccountProfile): CloudAccountProfile {
@@ -59,12 +59,12 @@ export function registerCloudAccountIpc({
   service,
   isTrustedSender,
 }: CloudAccountIpcOptions): () => void {
-  let sender: WebContents | null = null;
+  let recipient: Pick<IpcMainInvokeEvent, "sender" | "senderFrame"> | null = null;
 
   const prepareInvoke = (event: IpcMainInvokeEvent, values: unknown[]): void => {
     if (!isTrustedSender(event)) throw new Error("Unauthorized IPC sender");
     if (values.length !== 0) throw new Error("Unexpected IPC payload");
-    sender = event.sender;
+    recipient = { sender: event.sender, senderFrame: event.senderFrame };
   };
 
   const snapshotOperation = async (operation: () => Promise<CloudAccountSnapshot>): Promise<CloudAccountSnapshot> => {
@@ -105,12 +105,13 @@ export function registerCloudAccountIpc({
   });
 
   return service.subscribe((snapshot) => {
-    const target = sender;
-    if (target === null || target.isDestroyed()) return;
+    const target = recipient;
+    if (target === null) return;
     try {
-      target.send(CLOUD_ACCOUNT_CHANNELS.progress, sanitizedSnapshot(snapshot));
+      if (target.sender.isDestroyed() || !isTrustedSender(target)) return;
+      target.sender.send(CLOUD_ACCOUNT_CHANNELS.progress, sanitizedSnapshot(snapshot));
     } catch {
-      // The renderer can disappear between the liveness check and send.
+      // The sender or frame can disappear between validation and send.
     }
   });
 }

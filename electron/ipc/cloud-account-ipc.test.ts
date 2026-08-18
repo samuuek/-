@@ -1,3 +1,4 @@
+import type { IpcMainInvokeEvent } from "electron";
 import { describe, expect, it, vi } from "vitest";
 
 import type { CloudAccountSnapshot } from "../cloud/cloud-account-service";
@@ -23,6 +24,10 @@ function harness(trusted = true) {
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
   const send = vi.fn();
   let destroyed = false;
+  const trustedUrl = "file:///app/index.html";
+  let currentFrame: { url: string } = { url: trustedUrl };
+  const sender = { send, isDestroyed: () => destroyed };
+  const senderIdentity: unknown = sender;
   let progressListener: ((snapshot: CloudAccountSnapshot) => void) | null = null;
   const service = {
     snapshot: vi.fn(() => authenticatedSnapshot),
@@ -35,7 +40,12 @@ function harness(trusted = true) {
       return () => { progressListener = null; };
     }),
   };
-  const isTrustedSender = vi.fn(() => trusted);
+  const isTrustedSender = vi.fn((event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">) => (
+    trusted
+    && event.sender === senderIdentity
+    && event.senderFrame === currentFrame
+    && event.senderFrame?.url === trustedUrl
+  ));
   registerCloudAccountIpc({
     ipcMain: {
       handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
@@ -45,14 +55,21 @@ function harness(trusted = true) {
     service,
     isTrustedSender,
   });
-  const event = { sender: { send, isDestroyed: () => destroyed } };
-  const invoke = (channel: string, ...args: unknown[]) => handlers.get(channel)!(event, ...args);
+  const invoke = (channel: string, ...args: unknown[]) => handlers.get(channel)!({ sender, senderFrame: currentFrame }, ...args);
   return {
     invoke,
     service,
     send,
     isTrustedSender,
     destroySender: () => { destroyed = true; },
+    destroyFrame: () => {
+      Object.defineProperty(currentFrame, "url", {
+        configurable: true,
+        get: () => { throw new Error("frame was destroyed"); },
+      });
+    },
+    navigateSender: (url: string) => { currentFrame.url = url; },
+    replaceMainFrame: () => { currentFrame = { url: trustedUrl }; },
     progress: (snapshot: CloudAccountSnapshot) => progressListener?.(snapshot),
   };
 }
@@ -142,5 +159,29 @@ describe("cloud account IPC", () => {
     closing.send.mockImplementationOnce(() => { throw new Error("sender destroyed during send"); });
     expect(() => closing.progress(authenticatedSnapshot)).not.toThrow();
     expect(closing.service.snapshot()).toBe(authenticatedSnapshot);
+  });
+
+  it("revalidates the same current trusted main frame immediately before every progress send", () => {
+    const subject = harness();
+    subject.invoke(CLOUD_ACCOUNT_CHANNELS.snapshot);
+    subject.progress(authenticatedSnapshot);
+    expect(subject.send).toHaveBeenCalledOnce();
+
+    subject.navigateSender("https://attacker.example/");
+    subject.progress(authenticatedSnapshot);
+    expect(subject.send).toHaveBeenCalledOnce();
+
+    subject.replaceMainFrame();
+    subject.progress(authenticatedSnapshot);
+    expect(subject.send).toHaveBeenCalledOnce();
+
+    subject.invoke(CLOUD_ACCOUNT_CHANNELS.snapshot);
+    subject.progress(authenticatedSnapshot);
+    expect(subject.send).toHaveBeenCalledTimes(2);
+
+    subject.destroyFrame();
+    expect(() => subject.progress(authenticatedSnapshot)).not.toThrow();
+    expect(subject.send).toHaveBeenCalledTimes(2);
+    expect(subject.service.snapshot()).toBe(authenticatedSnapshot);
   });
 });
