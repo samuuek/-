@@ -18,7 +18,7 @@ function oversizedResponse(): Response {
 function adapter(fetch: typeof globalThis.fetch) {
   return createClerkBackendAdapter({
     fetch,
-    secretKey: "sk_test_not_real",
+    secretKey: "test-key-not-real",
   });
 }
 
@@ -51,7 +51,7 @@ describe("createClerkBackendAdapter", () => {
     const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
     const config = {
       fetch,
-      secretKey: "sk_test_not_real",
+      secretKey: "test-key-not-real",
       apiUrl: "http://127.0.0.1:8080",
     };
 

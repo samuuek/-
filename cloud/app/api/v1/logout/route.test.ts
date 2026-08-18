@@ -17,7 +17,7 @@ vi.mock("../../../../src/clerk-backend", () => ({
 import { POST } from "./route";
 
 it("uses the configured OAuth application to revoke a refresh token", async () => {
-  process.env.CLERK_SECRET_KEY = "sk_test_not_real";
+  process.env.CLERK_SECRET_KEY = "test-key-not-real";
   process.env.CLERK_OAUTH_APPLICATION_ID = "oauthapp_123";
   clerk.auth.mockResolvedValue({
     isAuthenticated: true,
@@ -38,7 +38,7 @@ it("uses the configured OAuth application to revoke a refresh token", async () =
   expect(clerk.auth).toHaveBeenCalledWith({ acceptsToken: "oauth_token" });
   expect(backend.createClerkBackendAdapter).toHaveBeenCalledWith({
     fetch: globalThis.fetch,
-    secretKey: "sk_test_not_real",
+    secretKey: "test-key-not-real",
   });
   expect(backend.revokeToken).toHaveBeenCalledWith({
     oauthApplicationId: "oauthapp_123",

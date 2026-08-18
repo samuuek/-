@@ -1,2 +1,5 @@
 .next/
 *.tsbuildinfo
+
+.vercel
+.env*

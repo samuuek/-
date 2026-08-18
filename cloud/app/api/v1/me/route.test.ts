@@ -17,7 +17,7 @@ vi.mock("../../../../src/clerk-backend", () => ({
 import { GET } from "./route";
 
 it("authorizes through OAuth tokens and maps a Clerk user to the restricted projection", async () => {
-  process.env.CLERK_SECRET_KEY = "sk_test_not_real";
+  process.env.CLERK_SECRET_KEY = "test-key-not-real";
   clerk.auth.mockResolvedValue({
     isAuthenticated: true,
     tokenType: "oauth_token",
@@ -41,7 +41,7 @@ it("authorizes through OAuth tokens and maps a Clerk user to the restricted proj
   expect(clerk.auth).toHaveBeenCalledWith({ acceptsToken: "oauth_token" });
   expect(backend.createClerkBackendAdapter).toHaveBeenCalledWith({
     fetch: globalThis.fetch,
-    secretKey: "sk_test_not_real",
+    secretKey: "test-key-not-real",
   });
   expect(backend.getUser).toHaveBeenCalledWith("user_123");
   expect(await response.json()).toEqual({
