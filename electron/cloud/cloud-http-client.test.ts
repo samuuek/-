@@ -57,6 +57,28 @@ afterEach(() => {
 });
 
 describe("CloudHttpClient requests", () => {
+  it("accepts Clerk's documented OAuth token response and normalizes its bearer type", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(jsonResponse({
+      access_token: "access-token-value",
+      expires_in: 7_200,
+      id_token: "identity-token-value",
+      refresh_token: "refresh-token-value",
+      scope: "openid email profile offline_access",
+      token_type: "bearer",
+    }));
+
+    await expect(clientWith(fetch).exchangeCode({
+      code: "authorization-code",
+      verifier: "pkce-verifier",
+      signal: signal(),
+    })).resolves.toEqual({
+      accessToken: "access-token-value",
+      refreshToken: "refresh-token-value",
+      expiresInSeconds: 7_200,
+      tokenType: "Bearer",
+    });
+  });
+
   it("exchanges an authorization code with an exact form body", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(jsonResponse(tokenPayload));
 

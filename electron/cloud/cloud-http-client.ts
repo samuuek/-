@@ -60,7 +60,9 @@ const tokenResponseSchema = z.object({
   access_token: z.string().min(1),
   refresh_token: z.string().min(1),
   expires_in: z.number().int().positive(),
-  token_type: z.literal("Bearer"),
+  token_type: z.enum(["Bearer", "bearer"]),
+  id_token: z.string().min(1).optional(),
+  scope: z.string().min(1).optional(),
 }).strict();
 
 const profileResponseSchema = z.object({
@@ -224,7 +226,7 @@ export class CloudHttpClient {
       accessToken: response.access_token,
       refreshToken: response.refresh_token,
       expiresInSeconds: response.expires_in,
-      tokenType: response.token_type,
+      tokenType: "Bearer",
     };
   }
 
