@@ -34,6 +34,5 @@ function clerkBackend() {
   return createClerkBackendAdapter({
     fetch: globalThis.fetch,
     secretKey,
-    apiUrl: process.env.CLERK_API_URL,
   });
 }

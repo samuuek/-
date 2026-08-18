@@ -1,5 +1,6 @@
 const requestDeadlineMs = 10_000;
 const maxResponseBytes = 64 * 1024;
+const clerkBackendApiOrigin = "https://api.clerk.com";
 
 export interface ClerkBackendUser {
   id: string;
@@ -14,17 +15,14 @@ export interface ClerkBackendUser {
 export function createClerkBackendAdapter(deps: {
   fetch: typeof globalThis.fetch;
   secretKey: string;
-  apiUrl?: string;
 }) {
-  const apiUrl = deps.apiUrl ?? "https://api.clerk.com";
-
   return {
-    getUser: async (userId: string): Promise<ClerkBackendUser> => requestJson<ClerkBackendUser>(deps, apiUrl, {
+    getUser: async (userId: string): Promise<ClerkBackendUser> => requestJson<ClerkBackendUser>(deps, {
       method: "GET",
       path: `/users/${encodeURIComponent(userId)}`,
     }),
     revokeToken: async ({ oauthApplicationId, token }: { oauthApplicationId: string; token: string }): Promise<void> => {
-      await requestNoContent(deps, apiUrl, {
+      await requestNoContent(deps, {
         method: "POST",
         path: `/oauth_applications/${encodeURIComponent(oauthApplicationId)}/revoke_token`,
         body: JSON.stringify({ token }),
@@ -35,10 +33,9 @@ export function createClerkBackendAdapter(deps: {
 
 async function requestJson<T>(
   deps: { fetch: typeof globalThis.fetch; secretKey: string },
-  apiUrl: string,
   request: { method: "GET" | "POST"; path: string; body?: string },
 ): Promise<T> {
-  const response = await fetchClerk(deps, apiUrl, request);
+  const response = await fetchClerk(deps, request);
   const body = await readBoundedBody(response);
 
   if (!response.ok) {
@@ -54,10 +51,9 @@ async function requestJson<T>(
 
 async function requestNoContent(
   deps: { fetch: typeof globalThis.fetch; secretKey: string },
-  apiUrl: string,
   request: { method: "GET" | "POST"; path: string; body?: string },
 ): Promise<void> {
-  const response = await fetchClerk(deps, apiUrl, request);
+  const response = await fetchClerk(deps, request);
   if (response.status === 204) {
     return;
   }
@@ -70,14 +66,13 @@ async function requestNoContent(
 
 async function fetchClerk(
   deps: { fetch: typeof globalThis.fetch; secretKey: string },
-  apiUrl: string,
   request: { method: "GET" | "POST"; path: string; body?: string },
 ): Promise<Response> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), requestDeadlineMs);
 
   try {
-    const response = await deps.fetch(new URL(`/v1${request.path}`, apiUrl).toString(), {
+    const response = await deps.fetch(new URL(`/v1${request.path}`, clerkBackendApiOrigin).toString(), {
       method: request.method,
       headers: {
         Authorization: `Bearer ${deps.secretKey}`,
@@ -85,6 +80,7 @@ async function fetchClerk(
       },
       body: request.body,
       signal: controller.signal,
+      redirect: "error",
     });
 
     return await withDeadline(response, controller.signal);

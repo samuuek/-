@@ -39,6 +39,10 @@ it("authorizes through OAuth tokens and maps a Clerk user to the restricted proj
   const response = await GET();
 
   expect(clerk.auth).toHaveBeenCalledWith({ acceptsToken: "oauth_token" });
+  expect(backend.createClerkBackendAdapter).toHaveBeenCalledWith({
+    fetch: globalThis.fetch,
+    secretKey: "sk_test_not_real",
+  });
   expect(backend.getUser).toHaveBeenCalledWith("user_123");
   expect(await response.json()).toEqual({
     schemaVersion: 1,

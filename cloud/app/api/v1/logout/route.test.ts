@@ -36,6 +36,10 @@ it("uses the configured OAuth application to revoke a refresh token", async () =
 
   expect(response.status).toBe(204);
   expect(clerk.auth).toHaveBeenCalledWith({ acceptsToken: "oauth_token" });
+  expect(backend.createClerkBackendAdapter).toHaveBeenCalledWith({
+    fetch: globalThis.fetch,
+    secretKey: "sk_test_not_real",
+  });
   expect(backend.revokeToken).toHaveBeenCalledWith({
     oauthApplicationId: "oauthapp_123",
     token: "sensitive-refresh-token",
