@@ -50,7 +50,9 @@ const asarEntryPaths = new Map(listPackage(asarPath).map((entry) => [entry.repla
 const asarEntries = new Set(asarEntryPaths.keys());
 for (const requiredEntry of [
   "/dist/electron/main-production.js",
+  "/dist/electron/main-runtime.js",
   "/dist/electron/preload.js",
+  "/dist/electron/cloud/cloud-account-production.json",
   "/dist/renderer/index.html",
   "/dist/electron/db/migrations/001-initial.sql",
   "/dist/electron/db/migrations/002-result-snapshots-and-outcomes.sql",

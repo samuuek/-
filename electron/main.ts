@@ -12,6 +12,7 @@ import { configureWindowSecurity, isTrustedApplicationFrame } from "./security/w
 import { CredentialStore } from "./security/credential-store";
 import { SessionManager, launchPlaywrightPersistentContext } from "./browser/session-manager";
 import { registerAccountIpc } from "./ipc/account-ipc";
+import { CLOUD_ACCOUNT_CHANNELS, registerCloudAccountIpc } from "./ipc/cloud-account-ipc";
 import {
   BrowserPolicy,
   isRetryablePlaywrightNavigationError,
@@ -21,8 +22,11 @@ import { XiaohongshuConnector } from "../src/connectors/xiaohongshu/xiaohongshu-
 import {
   createApplicationShutdown,
   createWindowCloseHandler,
+  initializeCloudAccountApplication,
   initializePlatformRuntime,
 } from "./main-runtime";
+import { createCloudAccountRuntime, type CloudAccountRuntime } from "./cloud/cloud-account-runtime";
+import { MockCloudAccountService } from "./cloud/mock-cloud-account-service";
 import type { SearchIpcLifecycle } from "./ipc/search-ipc";
 import { TrendingRepository } from "./db/trending-repository";
 import { registerTrendingIpc, type TrendingIpcLifecycle } from "./ipc/trending-ipc";
@@ -79,6 +83,8 @@ let trendingIpcLifecycle: TrendingIpcLifecycle | null = null;
 let analysisIpcLifecycle: AnalysisIpcLifecycle | null = null;
 let exportIpcLifecycle: ExportIpcLifecycle | null = null;
 let runtimeSessionManager: RuntimeSessionManager | null = null;
+let cloudAccountRuntime: CloudAccountRuntime | null = null;
+let stopCloudAccountIpc = (): void => undefined;
 
 function createWindow() {
   const window = new BrowserWindow({
@@ -104,7 +110,45 @@ function createWindow() {
   }
 }
 
-void app.whenReady().then(async () => {
+void initializeCloudAccountApplication({
+  whenReady: () => app.whenReady(),
+  createService: () => new MockCloudAccountService({
+    stateFilePath: path.join(app.getPath("userData"), "cloud-account-e2e-state.json"),
+  }),
+  createRuntime: (service) => {
+    const runtime = createCloudAccountRuntime({
+      service,
+      focusWindow: () => {
+        if (applicationWindow === null) return;
+        if (applicationWindow.isMinimized()) applicationWindow.restore();
+        applicationWindow.focus();
+      },
+    });
+    cloudAccountRuntime = runtime;
+    return runtime;
+  },
+  registerIpc: (service) => {
+    const unsubscribe = registerCloudAccountIpc({
+      ipcMain,
+      service,
+      isTrustedSender: (event) => isTrustedApplicationFrame(event, applicationWindow, rendererUrl),
+    });
+    let stopped = false;
+    stopCloudAccountIpc = () => {
+      if (stopped) return;
+      stopped = true;
+      unsubscribe();
+      for (const channel of [
+        CLOUD_ACCOUNT_CHANNELS.snapshot,
+        CLOUD_ACCOUNT_CHANNELS.startLogin,
+        CLOUD_ACCOUNT_CHANNELS.cancelLogin,
+        CLOUD_ACCOUNT_CHANNELS.refresh,
+        CLOUD_ACCOUNT_CHANNELS.logout,
+      ]) ipcMain.removeHandler(channel);
+    };
+    return stopCloudAccountIpc;
+  },
+  initializeLocalRuntime: async () => {
   await TempMediaLease.cleanupExpired({ maxAgeMs: 24 * 60 * 60 * 1_000 });
   const browserPolicy = new BrowserPolicy({
     isRetryableNavigationError: isRetryablePlaywrightNavigationError,
@@ -247,8 +291,9 @@ void app.whenReady().then(async () => {
     service: exportService,
     isTrustedSender: (event) => isTrustedApplicationFrame(event, applicationWindow, rendererUrl),
   });
-  createWindow();
-
+  },
+  createWindow,
+}).then(() => {
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow();
@@ -271,6 +316,8 @@ app.on("window-all-closed", () => {
 });
 
 const shutdownApplication = createApplicationShutdown({
+  stopCloudIpc: () => stopCloudAccountIpc(),
+  shutdownCloud: () => cloudAccountRuntime?.shutdown() ?? Promise.resolve(),
   shutdownSearch: () => searchIpcLifecycle?.shutdown() ?? Promise.resolve(),
   shutdownTrending: () => trendingIpcLifecycle?.shutdown() ?? Promise.resolve(),
   shutdownAnalysis: () => analysisIpcLifecycle?.shutdown() ?? Promise.resolve(),

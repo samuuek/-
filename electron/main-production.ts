@@ -1,4 +1,5 @@
-import { app, BrowserWindow, dialog, ipcMain, safeStorage } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from "electron";
+import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { access } from "node:fs/promises";
 import path from "node:path";
@@ -18,15 +19,24 @@ import { VideoRepository } from "./db/video-repository";
 import { createExportInputLoader } from "./export/export-data-source";
 import { ExportService } from "./export/export-service";
 import { registerAccountIpc } from "./ipc/account-ipc";
+import { CLOUD_ACCOUNT_CHANNELS, registerCloudAccountIpc } from "./ipc/cloud-account-ipc";
 import { registerAnalysisIpc, type AnalysisIpcLifecycle } from "./ipc/analysis-ipc";
 import { registerExportIpc, type ExportIpcLifecycle } from "./ipc/export-ipc";
 import { registerSearchIpc, type SearchIpcLifecycle } from "./ipc/search-ipc";
 import { registerTrendingIpc, type TrendingIpcLifecycle } from "./ipc/trending-ipc";
 import { applicationLogger } from "./logging/redacting-logger";
-import { startSingleInstanceApplication } from "./main-runtime";
+import {
+  createApplicationShutdown,
+  initializeCloudAccountApplication,
+  startSingleInstanceApplication,
+} from "./main-runtime";
 import { configureWindowSecurity, isTrustedApplicationFrame } from "./security/window-security";
 import { CredentialStore } from "./security/credential-store";
-import type { CloudAccountRuntime } from "./cloud/cloud-account-runtime";
+import { CloudAccountService } from "./cloud/cloud-account-service";
+import { createCloudAccountRuntime, type CloudAccountRuntime } from "./cloud/cloud-account-runtime";
+import { CloudHttpClient } from "./cloud/cloud-http-client";
+import { loadCloudAccountProductionConfig } from "./cloud/cloud-account-production-config";
+import { CloudTokenStore } from "./cloud/cloud-token-store";
 import { DouyinConnector } from "../src/connectors/douyin/douyin-connector";
 import { DouyinTrendingConnector } from "../src/connectors/douyin/douyin-trending";
 import { XiaohongshuConnector } from "../src/connectors/xiaohongshu/xiaohongshu-connector";
@@ -36,6 +46,7 @@ import { SearchService } from "../src/services/search-service";
 import { TrendingService } from "../src/services/trending-service";
 
 const cloudAccountRuntimeState: { current: CloudAccountRuntime | null } = { current: null };
+let stopCloudAccountIpc = (): void => undefined;
 
 function startPrimaryInstance(): void {
 const requestedUserDataDirectory = app.commandLine.getSwitchValue("user-data-dir").trim();
@@ -78,7 +89,57 @@ function createWindow() {
   else void window.loadURL(rendererUrl);
 }
 
-void app.whenReady().then(async () => {
+void initializeCloudAccountApplication({
+  whenReady: () => app.whenReady(),
+  createService: () => {
+    const config = loadCloudAccountProductionConfig();
+    const tokenStore = new CloudTokenStore({
+      filePath: path.join(applicationUserDataDirectory, "cloud-account.bin"),
+      safeStorage,
+    });
+    return new CloudAccountService({
+      config,
+      httpClient: new CloudHttpClient({ config, fetch: globalThis.fetch }),
+      tokenStore,
+      openBrowser: (url) => shell.openExternal(url),
+      randomBytes,
+      nowMs: Date.now,
+    });
+  },
+  createRuntime: (service) => {
+    const runtime = createCloudAccountRuntime({
+      service,
+      focusWindow: () => {
+        if (applicationWindow === null) return;
+        if (applicationWindow.isMinimized()) applicationWindow.restore();
+        applicationWindow.focus();
+      },
+    });
+    cloudAccountRuntimeState.current = runtime;
+    return runtime;
+  },
+  registerIpc: (service) => {
+    const unsubscribe = registerCloudAccountIpc({
+      ipcMain,
+      service,
+      isTrustedSender: (event) => isTrustedApplicationFrame(event, applicationWindow, rendererUrl),
+    });
+    let stopped = false;
+    stopCloudAccountIpc = () => {
+      if (stopped) return;
+      stopped = true;
+      unsubscribe();
+      for (const channel of [
+        CLOUD_ACCOUNT_CHANNELS.snapshot,
+        CLOUD_ACCOUNT_CHANNELS.startLogin,
+        CLOUD_ACCOUNT_CHANNELS.cancelLogin,
+        CLOUD_ACCOUNT_CHANNELS.refresh,
+        CLOUD_ACCOUNT_CHANNELS.logout,
+      ]) ipcMain.removeHandler(channel);
+    };
+    return stopCloudAccountIpc;
+  },
+  initializeLocalRuntime: async () => {
   await TempMediaLease.cleanupExpired({ maxAgeMs: 24 * 60 * 60 * 1_000 });
   const browserPolicy = new BrowserPolicy({ isRetryableNavigationError: isRetryablePlaywrightNavigationError });
   sessionManager = new SessionManager({
@@ -167,7 +228,9 @@ void app.whenReady().then(async () => {
     service: exportService,
     isTrustedSender: (event) => isTrustedApplicationFrame(event, applicationWindow, rendererUrl),
   });
-  createWindow();
+  },
+  createWindow,
+}).then(() => {
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
@@ -191,27 +254,19 @@ app.on("window-all-closed", () => {
   })();
 });
 
-let shutdownPromise: Promise<void> | null = null;
-let shutdownComplete = false;
+const shutdownApplication = createApplicationShutdown({
+  stopCloudIpc: () => stopCloudAccountIpc(),
+  shutdownCloud: () => cloudAccountRuntimeState.current?.shutdown() ?? Promise.resolve(),
+  shutdownSearch: () => searchIpcLifecycle?.shutdown() ?? Promise.resolve(),
+  shutdownTrending: () => trendingIpcLifecycle?.shutdown() ?? Promise.resolve(),
+  shutdownAnalysis: () => analysisIpcLifecycle?.shutdown() ?? Promise.resolve(),
+  shutdownExport: () => exportIpcLifecycle?.shutdown() ?? Promise.resolve(),
+  closeSessions: () => sessionManager?.closeAll() ?? Promise.resolve(),
+  closeDatabase: () => database.close(),
+  quit: () => app.quit(),
+});
 app.on("before-quit", (event) => {
-  if (shutdownComplete) return;
-  event.preventDefault();
-  if (shutdownPromise !== null) return;
-  const analysisShutdown = ignoreCleanupFailure(() => analysisIpcLifecycle?.shutdown() ?? Promise.resolve());
-  const exportShutdown = ignoreCleanupFailure(() => exportIpcLifecycle?.shutdown() ?? Promise.resolve());
-  shutdownPromise = (async () => {
-    await ignoreCleanupFailure(() => cloudAccountRuntimeState.current?.shutdown() ?? Promise.resolve());
-    await ignoreCleanupFailure(() => searchIpcLifecycle?.shutdown() ?? Promise.resolve());
-    await ignoreCleanupFailure(() => trendingIpcLifecycle?.shutdown() ?? Promise.resolve());
-    await analysisShutdown;
-    await exportShutdown;
-    await ignoreCleanupFailure(() => sessionManager?.closeAll() ?? Promise.resolve());
-    try { database.close(); }
-    finally {
-      shutdownComplete = true;
-      app.quit();
-    }
-  })();
+  void shutdownApplication(event);
 });
 }
 

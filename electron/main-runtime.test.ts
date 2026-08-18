@@ -2,9 +2,29 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createApplicationShutdown,
   createWindowCloseHandler,
+  initializeCloudAccountApplication,
   initializePlatformRuntime,
   startSingleInstanceApplication,
 } from "./main-runtime";
+import type { CloudAccountSnapshot } from "./cloud/cloud-account-service";
+
+function signedOutSnapshot(): CloudAccountSnapshot {
+  return { status: "signed-out", profile: null, persistence: "encrypted", error: null };
+}
+
+function createCloudService(initialize = vi.fn(async () => signedOutSnapshot())) {
+  return {
+    initialize,
+    snapshot: vi.fn(signedOutSnapshot),
+    startLogin: vi.fn(async () => ({ status: "browser-opened" as const })),
+    handleCallback: vi.fn(async () => signedOutSnapshot()),
+    cancelLogin: vi.fn(async () => signedOutSnapshot()),
+    refresh: vi.fn(async () => signedOutSnapshot()),
+    logout: vi.fn(async () => signedOutSnapshot()),
+    subscribe: vi.fn((_listener: (snapshot: CloudAccountSnapshot) => void) => () => undefined),
+    shutdown: vi.fn(async () => undefined),
+  };
+}
 
 describe("startSingleInstanceApplication", () => {
   it("acquires the single-instance lock before opening the database and registering IPC", () => {
@@ -99,6 +119,116 @@ describe("startSingleInstanceApplication", () => {
   });
 });
 
+describe("initializeCloudAccountApplication", () => {
+  it("shares one fail-closed service with protocol routing and IPC and initializes before local runtime and window", async () => {
+    const order: string[] = [];
+    const ownedService = createCloudService(vi.fn(async () => {
+      order.push("cloud-initialize");
+      return signedOutSnapshot();
+    }));
+    let routedService: unknown;
+    let ipcService: unknown;
+
+    const application = await initializeCloudAccountApplication({
+      whenReady: async () => { order.push("ready"); },
+      createService: () => ownedService,
+      createRuntime: (service) => {
+        routedService = service;
+        return {
+          initialize: () => service.initialize().then(() => undefined),
+          routeSecondInstance: vi.fn(),
+          shutdown: () => service.shutdown(),
+        };
+      },
+      registerIpc: (service) => {
+        ipcService = service;
+        order.push("cloud-ipc");
+        return vi.fn();
+      },
+      initializeLocalRuntime: async () => { order.push("local-runtime"); },
+      createWindow: () => { order.push("window"); },
+    });
+
+    expect(routedService).toBe(application.service);
+    expect(ipcService).toBe(application.service);
+    expect(application.service).not.toBe(ownedService);
+    expect(order).toEqual(["ready", "cloud-ipc", "cloud-initialize", "local-runtime", "window"]);
+  });
+
+  it("fails closed to a sanitized unavailable snapshot and still creates the local window", async () => {
+    const order: string[] = [];
+    const rendererProgress = vi.fn();
+    let upstreamProgress!: (snapshot: CloudAccountSnapshot) => void;
+    const ownedService = createCloudService(vi.fn(async () => {
+      throw new Error("secret upstream stack and token");
+    }));
+    ownedService.subscribe.mockImplementation((listener) => {
+      upstreamProgress = listener;
+      return () => undefined;
+    });
+
+    const application = await initializeCloudAccountApplication({
+      whenReady: async () => undefined,
+      createService: () => ownedService,
+      createRuntime: (service) => ({
+        initialize: () => service.initialize().then(() => undefined),
+        routeSecondInstance: vi.fn(),
+        shutdown: () => service.shutdown(),
+      }),
+      registerIpc: (service) => service.subscribe(rendererProgress),
+      initializeLocalRuntime: async () => { order.push("local-runtime"); },
+      createWindow: () => { order.push("window"); },
+    });
+
+    expect(application.service.snapshot()).toEqual({
+      status: "unavailable",
+      profile: null,
+      persistence: "encrypted",
+      error: "Cloud service is unavailable",
+    });
+    expect(JSON.stringify(application.service.snapshot())).not.toMatch(/secret|stack|token/i);
+    upstreamProgress({
+      status: "authenticated",
+      profile: {
+        id: "user_late",
+        displayName: "Late account",
+        maskedEmail: "l***@example.com",
+        plan: "free",
+        capabilities: ["cloudAccountV1"],
+        updatedAt: "2026-08-18T00:00:00.000Z",
+      },
+      persistence: "encrypted",
+      error: null,
+    });
+    expect(rendererProgress).not.toHaveBeenCalled();
+    expect(order).toEqual(["local-runtime", "window"]);
+  });
+
+  it("fails closed when strict production service construction rejects its config", async () => {
+    const createWindow = vi.fn();
+    const application = await initializeCloudAccountApplication({
+      whenReady: async () => undefined,
+      createService: () => { throw new Error("invalid config with secret detail"); },
+      createRuntime: (service) => ({
+        initialize: () => service.initialize().then(() => undefined),
+        routeSecondInstance: vi.fn(),
+        shutdown: () => service.shutdown(),
+      }),
+      registerIpc: () => () => undefined,
+      initializeLocalRuntime: async () => undefined,
+      createWindow,
+    });
+
+    expect(application.service.snapshot()).toEqual({
+      status: "unavailable",
+      profile: null,
+      persistence: "memory-only",
+      error: "Cloud service is unavailable",
+    });
+    expect(createWindow).toHaveBeenCalledOnce();
+  });
+});
+
 describe("initializePlatformRuntime", () => {
   it("creates one session manager and shares it with account IPC and both live connectors", () => {
     const sessionManager = { kind: "session-manager" };
@@ -156,11 +286,13 @@ describe("initializePlatformRuntime", () => {
     expect(registerAccountIpc).toHaveBeenCalledWith(sessionManager);
   });
 
-  it("starts idempotent analysis cancellation before waiting for other before-quit drains", async () => {
+  it("stops cloud IPC and drains cloud before starting idempotent local before-quit drains", async () => {
     const order: string[] = [];
     let releaseSearch!: () => void;
     const searchSettled = new Promise<void>((resolve) => { releaseSearch = resolve; });
     const shutdown = createApplicationShutdown({
+      stopCloudIpc: () => { order.push("cloud-ipc-stop"); },
+      shutdownCloud: async () => { order.push("cloud-shutdown"); },
       shutdownSearch: async () => { order.push("search"); await searchSettled; },
       shutdownTrending: async () => { order.push("trending"); },
       shutdownAnalysis: async () => { order.push("analysis"); },
@@ -173,18 +305,25 @@ describe("initializePlatformRuntime", () => {
 
     const first = shutdown(firstEvent);
     const repeated = shutdown(repeatedEvent);
-    expect(order).toEqual(["analysis", "search"]);
+    expect(order).toEqual(["cloud-ipc-stop", "cloud-shutdown"]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(order).toEqual(["cloud-ipc-stop", "cloud-shutdown", "analysis", "search"]);
     releaseSearch();
     await Promise.all([first, repeated]);
 
     expect(firstEvent.preventDefault).toHaveBeenCalledOnce();
     expect(repeatedEvent.preventDefault).toHaveBeenCalledOnce();
-    expect(order).toEqual(["analysis", "search", "trending", "sessions", "database", "quit"]);
+    expect(order).toEqual([
+      "cloud-ipc-stop", "cloud-shutdown", "analysis", "search", "trending", "sessions", "database", "quit",
+    ]);
 
     const recursiveEvent = { preventDefault: vi.fn() };
     await shutdown(recursiveEvent);
     expect(recursiveEvent.preventDefault).not.toHaveBeenCalled();
-    expect(order).toEqual(["analysis", "search", "trending", "sessions", "database", "quit"]);
+    expect(order).toEqual([
+      "cloud-ipc-stop", "cloud-shutdown", "analysis", "search", "trending", "sessions", "database", "quit",
+    ]);
   });
 
   it("immediately cancels analysis and awaits its settlement when the last Windows window closes", async () => {
@@ -224,6 +363,8 @@ describe("initializePlatformRuntime", () => {
   it("continues shutdown after an analysis lifecycle failure", async () => {
     const order: string[] = [];
     const shutdown = createApplicationShutdown({
+      stopCloudIpc: vi.fn(),
+      shutdownCloud: async () => undefined,
       shutdownSearch: async () => { order.push("search"); },
       shutdownTrending: async () => { order.push("trending"); },
       shutdownAnalysis: async () => { order.push("analysis"); throw new Error("analysis drain failed"); },
@@ -248,6 +389,8 @@ describe("initializePlatformRuntime", () => {
       }
     });
     shutdown = createApplicationShutdown({
+      stopCloudIpc: vi.fn(),
+      shutdownCloud: async () => undefined,
       shutdownSearch: async () => undefined,
       shutdownTrending: async () => undefined,
       shutdownAnalysis,

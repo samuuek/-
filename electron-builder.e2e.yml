@@ -5,6 +5,7 @@ directories:
   buildResources: build
 files:
   - dist/**/*
+  - "!dist/**/*.map"
   - package.json
 extraMetadata:
   main: dist/electron/main.js

@@ -8,3 +8,8 @@ mkdirSync(destinationDirectory, { recursive: true });
 for (const name of readdirSync(sourceDirectory).filter((entry) => entry.endsWith(".sql")).sort()) {
   copyFileSync(join(sourceDirectory, name), join(destinationDirectory, name));
 }
+
+const cloudConfigSource = join("electron", "cloud", "cloud-account-production.json");
+const cloudConfigDestinationDirectory = join("dist", "electron", "cloud");
+mkdirSync(cloudConfigDestinationDirectory, { recursive: true });
+copyFileSync(cloudConfigSource, join(cloudConfigDestinationDirectory, "cloud-account-production.json"));
