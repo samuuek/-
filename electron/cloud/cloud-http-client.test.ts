@@ -79,6 +79,30 @@ describe("CloudHttpClient requests", () => {
     });
   });
 
+  it("accepts a standards-compliant mixed-case bearer token type", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(jsonResponse({
+      ...tokenPayload,
+      token_type: "bEaReR",
+    }));
+
+    await expect(clientWith(fetch).refresh({
+      refreshToken: "old-refresh-token",
+      signal: signal(),
+    })).resolves.toMatchObject({ tokenType: "Bearer" });
+  });
+
+  it("rejects a non-Bearer token type", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(jsonResponse({
+      ...tokenPayload,
+      token_type: "MAC",
+    }));
+
+    await expect(clientWith(fetch).refresh({
+      refreshToken: "old-refresh-token",
+      signal: signal(),
+    })).rejects.toMatchObject({ kind: "invalid-response" });
+  });
+
   it("exchanges an authorization code with an exact form body", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(jsonResponse(tokenPayload));
 

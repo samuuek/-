@@ -16,6 +16,12 @@ function profileInitials(displayName: string): string {
   return Array.from(parts[0] ?? "灵").slice(0, 2).join("");
 }
 
+function unavailableStatusText(error: string | null): string {
+  if (error === "Cloud service is unavailable") return "云端账号接口暂时不可用";
+  if (error === "Cloud sign-in could not be completed") return "登录响应校验失败";
+  return "软件账号服务暂时不可用";
+}
+
 export function SoftwareAccount() {
   const bridgeAvailable = window.radar.cloudAccount !== undefined;
   const [account, setAccount] = useState<CloudAccountSnapshot>(unavailableSnapshot);
@@ -127,7 +133,7 @@ export function SoftwareAccount() {
           ? "离线（上次同步）"
           : account.status === "expired"
             ? "登录已过期，请重新登录"
-            : "软件账号服务暂时不可用";
+            : unavailableStatusText(account.error);
   const busy = pendingAction !== null;
 
   return (

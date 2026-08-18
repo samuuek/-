@@ -87,6 +87,20 @@ describe("SoftwareAccount", () => {
     expect(screen.getByRole("button", { name: "重试软件账号" })).toBeDisabled();
   });
 
+  it.each([
+    ["Cloud service is unavailable", "云端账号接口暂时不可用"],
+    ["Cloud sign-in could not be completed", "登录响应校验失败"],
+  ])("shows a sanitized unavailable category for %s", async (error, visibleCopy) => {
+    installCloudApi({
+      ...snapshot("unavailable"),
+      error,
+    });
+
+    render(<SoftwareAccount />);
+
+    expect(await screen.findByText(visibleCopy)).toBeVisible();
+  });
+
   it("subscribes before requesting the initial snapshot and ignores a late initial response", async () => {
     const initial = deferred<CloudAccountSnapshot>();
     const { cloudAccount, progress, cleanupListener } = installCloudApi(initial.promise);

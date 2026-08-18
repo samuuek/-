@@ -60,7 +60,7 @@ const tokenResponseSchema = z.object({
   access_token: z.string().min(1),
   refresh_token: z.string().min(1),
   expires_in: z.number().int().positive(),
-  token_type: z.enum(["Bearer", "bearer"]),
+  token_type: z.string().regex(/^bearer$/i),
   id_token: z.string().min(1).optional(),
   scope: z.string().min(1).optional(),
 }).strict();
