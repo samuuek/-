@@ -1,4 +1,5 @@
-import { auth, clerkClient } from "@clerk/nextjs/server";
+import { auth } from "@clerk/nextjs/server";
+import { createClerkBackendAdapter } from "../../../../src/clerk-backend";
 import { createLogoutHandler } from "../../../../src/logout-handler";
 
 export async function POST(request: Request): Promise<Response> {
@@ -19,7 +20,20 @@ export async function POST(request: Request): Promise<Response> {
         throw new Error("CLERK_OAUTH_APPLICATION_ID is not configured");
       }
 
-      await (await clerkClient()).oauthApplications.revokeToken({ oauthApplicationId, token });
+      await clerkBackend().revokeToken({ oauthApplicationId, token });
     },
   })(request);
+}
+
+function clerkBackend() {
+  const secretKey = process.env.CLERK_SECRET_KEY;
+  if (!secretKey) {
+    throw new Error("CLERK_SECRET_KEY is not configured");
+  }
+
+  return createClerkBackendAdapter({
+    fetch: globalThis.fetch,
+    secretKey,
+    apiUrl: process.env.CLERK_API_URL,
+  });
 }
