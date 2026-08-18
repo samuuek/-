@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -67,7 +68,12 @@ describe("CloudTokenStore", () => {
       safeStorage: safeStorage(),
       fileSystem: {
         writeFile: async (target, data) => { writes.push(target); await writeFile(target, data); },
-        rename: async (source, target) => { renames.push([source, target]); await import("node:fs/promises").then((fs) => fs.rename(source, target)); },
+        commitSync: (source, target, canCommit) => {
+          if (!canCommit()) return false;
+          renames.push([source, target]);
+          renameSync(source, target);
+          return true;
+        },
       },
     });
 
@@ -266,6 +272,86 @@ describe("CloudTokenStore", () => {
     await expect(replacementOutcome).resolves.toBe(
       "CloudTokenStoreShutdownError: Cloud token store is shut down",
     );
+    const restarted = new CloudTokenStore({ filePath: path, safeStorage: crypto });
+    await expect(restarted.load()).resolves.toEqual(record);
+    await expect(readdir(join(path, ".."))).resolves.toEqual(["cloud-account.bin"]);
+  });
+
+  it("closes the generation at the exact final-commit boundary before synchronous rename", async () => {
+    const path = await filePath();
+    const crypto = safeStorage();
+    let armShutdown = false;
+    let store!: CloudTokenStore;
+    store = new CloudTokenStore({
+      filePath: path,
+      safeStorage: crypto,
+      fileSystem: {
+        commitSync: (source, target, canCommit) => {
+          if (armShutdown) store.shutdown();
+          if (!canCommit()) return false;
+          renameSync(source, target);
+          return true;
+        },
+      },
+    });
+    await store.save(record);
+    armShutdown = true;
+
+    await expect(store.save({ ...record, refreshToken: "post-shutdown-replacement" }))
+      .rejects.toThrow("Cloud token store is shut down");
+
+    const restarted = new CloudTokenStore({ filePath: path, safeStorage: crypto });
+    await expect(restarted.load()).resolves.toEqual(record);
+    await expect(readdir(join(path, ".."))).resolves.toEqual(["cloud-account.bin"]);
+  });
+
+  it("reports cancelled-partial cleanup failure and a fresh load removes the abandoned partial", async () => {
+    const path = await filePath();
+    const crypto = safeStorage();
+    let writes = 0;
+    let releaseWrite!: () => void;
+    let markWriteStarted!: () => void;
+    let failPartialRemoval = true;
+    const writeRelease = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    const writeStarted = new Promise<void>((resolve) => { markWriteStarted = resolve; });
+    const store = new CloudTokenStore({
+      filePath: path,
+      safeStorage: crypto,
+      fileSystem: {
+        writeFile: async (target, data) => {
+          writes += 1;
+          if (writes === 2) {
+            markWriteStarted();
+            await writeRelease;
+          }
+          await writeFile(target, data);
+        },
+        rm: async (target, options) => {
+          if (target.endsWith(".partial") && failPartialRemoval) {
+            failPartialRemoval = false;
+            throw new Error("cleanup failed replacement-refresh-token");
+          }
+          await import("node:fs/promises").then((fs) => fs.rm(target, options));
+        },
+      },
+    });
+    await store.save(record);
+    const replacementOutcome = store.save({ ...record, refreshToken: "replacement-refresh-token" }).then(
+      () => "resolved",
+      (error: unknown) => String(error),
+    );
+    await writeStarted;
+
+    store.shutdown();
+    releaseWrite();
+
+    await expect(replacementOutcome).resolves.toBe(
+      "CloudTokenStoreCleanupError: Cloud account partial cleanup failed",
+    );
+    expect((await readdir(join(path, ".."))).sort()).toEqual([
+      "cloud-account.bin",
+      expect.stringMatching(/^cloud-account\.bin\..+\.partial$/),
+    ]);
     const restarted = new CloudTokenStore({ filePath: path, safeStorage: crypto });
     await expect(restarted.load()).resolves.toEqual(record);
     await expect(readdir(join(path, ".."))).resolves.toEqual(["cloud-account.bin"]);

@@ -1,4 +1,5 @@
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -544,6 +545,65 @@ describe("CloudAccountService lifecycle", () => {
     await pendingResult;
     await expect(readdir(directory)).resolves.toEqual([]);
     expect(service.snapshot()).toMatchObject({ status: "signed-out", profile: null });
+  });
+
+  it("cannot commit or publish a replacement when shutdown starts at the final-commit boundary", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "cloud-account-service-"));
+    directories.push(directory);
+    const filePath = join(directory, "cloud-account.bin");
+    const crypto = encryption();
+    let armShutdown = false;
+    let shutdown!: Promise<void>;
+    let service!: CloudAccountService;
+    const store = new CloudTokenStore({
+      filePath,
+      safeStorage: crypto,
+      fileSystem: {
+        commitSync: (source, target, canCommit) => {
+          if (armShutdown) shutdown = service.shutdown();
+          if (!canCommit()) return false;
+          renameSync(source, target);
+          return true;
+        },
+      },
+    });
+    const client = httpClient();
+    const opened: string[] = [];
+    let randomValue = 0;
+    service = new CloudAccountService({
+      config, httpClient: client, tokenStore: store,
+      openBrowser: async (url) => { opened.push(url); },
+      randomBytes: (size) => Buffer.alloc(size, ++randomValue),
+      nowMs: () => Date.parse("2026-08-18T00:00:00.000Z"),
+    });
+    await callback(service, opened);
+    vi.mocked(client.exchangeCode).mockResolvedValueOnce({
+      ...tokens,
+      accessToken: "replacement-access-token",
+      refreshToken: "replacement-refresh-token",
+    });
+    const events: unknown[] = [];
+    service.subscribe((snapshot) => events.push(snapshot));
+    await service.startLogin();
+    const authorization = new URL(opened.at(-1)!);
+    armShutdown = true;
+
+    const result = await service.handleCallback(
+      `video-inspiration-radar://oauth/callback?code=replacement-code&state=${authorization.searchParams.get("state")}`,
+    );
+    await shutdown;
+
+    expect(result).toMatchObject({ status: "signed-out", profile: null });
+    expect(service.snapshot()).toMatchObject({ status: "signed-out", profile: null });
+    expect(JSON.stringify(events)).not.toContain("replacement-access-token");
+    expect(JSON.stringify(events)).not.toContain("replacement-refresh-token");
+    const restarted = new CloudTokenStore({ filePath, safeStorage: crypto });
+    await expect(restarted.load()).resolves.toEqual({
+      schemaVersion: 1,
+      refreshToken: "secret-refresh-token",
+      profile,
+    });
+    await expect(readdir(directory)).resolves.toEqual(["cloud-account.bin"]);
   });
 
   it("disposes the in-memory session on shutdown without deleting restart credentials", async () => {

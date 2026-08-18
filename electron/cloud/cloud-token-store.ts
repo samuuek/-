@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { renameSync } from "node:fs";
 import {
   readFile,
   readdir,
-  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -36,6 +36,14 @@ class CloudTokenStoreShutdownError extends Error {
   }
 }
 
+class CloudTokenStoreCleanupError extends Error {
+  override readonly name = "CloudTokenStoreCleanupError";
+
+  constructor() {
+    super("Cloud account partial cleanup failed");
+  }
+}
+
 interface SafeStorageLike {
   isEncryptionAvailable(): boolean;
   encryptString(value: string): Buffer;
@@ -45,7 +53,7 @@ interface SafeStorageLike {
 interface CloudTokenFileSystem {
   readFile(path: string): Promise<Buffer>;
   writeFile(path: string, data: Uint8Array): Promise<void>;
-  rename(source: string, destination: string): Promise<void>;
+  commitSync(source: string, destination: string, canCommit: () => boolean): boolean;
   readdir(path: string): Promise<string[]>;
   rm(path: string, options: { force: true }): Promise<void>;
 }
@@ -66,7 +74,11 @@ const persistedCloudAccountV1Schema = z.object({
 const defaultFileSystem: CloudTokenFileSystem = {
   readFile: (path) => readFile(path),
   writeFile: async (path, data) => writeFile(path, data),
-  rename,
+  commitSync: (source, destination, canCommit) => {
+    if (!canCommit()) return false;
+    renameSync(source, destination);
+    return true;
+  },
   readdir,
   rm: async (path, options) => rm(path, options),
 };
@@ -109,6 +121,8 @@ export class CloudTokenStore {
     const generation = this.#generation;
     if (this.#stopped(generation)) return Promise.resolve(null);
     return this.#enqueue(async () => {
+      if (this.#stopped(generation)) return null;
+      await this.#clearPartials();
       if (this.#stopped(generation)) return null;
       if (this.availability() === "memory-only") {
         return this.#memoryRecord === null ? null : cloneRecord(this.#memoryRecord);
@@ -163,11 +177,12 @@ export class CloudTokenStore {
       try {
         const encrypted = this.#safeStorage.encryptString(JSON.stringify(parsed));
         await this.#fileSystem.writeFile(partialPath, encrypted);
-        if (this.#stopped(generation)) {
-          await this.#removePartial(partialPath);
-          throw new CloudTokenStoreShutdownError();
-        }
-        await this.#fileSystem.rename(partialPath, this.#filePath);
+        const committed = this.#fileSystem.commitSync(
+          partialPath,
+          this.#filePath,
+          () => !this.#stopped(generation),
+        );
+        if (!committed) throw new CloudTokenStoreShutdownError();
         return "saved";
       } catch (error) {
         if (error instanceof CloudTokenStoreShutdownError || this.#stopped(generation)) {
@@ -228,6 +243,26 @@ export class CloudTokenStore {
     }
   }
 
+  async #clearPartials(): Promise<void> {
+    const directory = dirname(this.#filePath);
+    const fileName = basename(this.#filePath);
+    let names: string[];
+    try {
+      names = await this.#fileSystem.readdir(directory);
+    } catch (error) {
+      if (isMissingFile(error)) return;
+      throw new CloudTokenStoreCleanupError();
+    }
+    const targets = names
+      .filter((name) => name.startsWith(`${fileName}.`) && name.endsWith(".partial"))
+      .map((name) => `${directory}/${name}`);
+    try {
+      await Promise.all(targets.map((target) => this.#fileSystem.rm(target, { force: true })));
+    } catch {
+      throw new CloudTokenStoreCleanupError();
+    }
+  }
+
   #stopped(generation: number): boolean {
     return this.#shutdown || generation !== this.#generation;
   }
@@ -236,7 +271,7 @@ export class CloudTokenStore {
     try {
       await this.#fileSystem.rm(path, { force: true });
     } catch {
-      // The partial can never be renamed after the generation barrier has closed.
+      throw new CloudTokenStoreCleanupError();
     }
   }
 }
