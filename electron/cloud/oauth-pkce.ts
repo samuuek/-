@@ -105,6 +105,7 @@ function hasExactCallbackShape(url: URL): boolean {
     && url.pathname === "/callback"
     && url.username === ""
     && url.password === ""
+    && url.port === ""
     && url.hash === ""
     && keys.length === 2
     && url.searchParams.getAll("code").length === 1

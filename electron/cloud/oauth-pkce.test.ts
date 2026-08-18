@@ -104,6 +104,7 @@ describe("OAuth PKCE", () => {
     "video-inspiration-radar://wrong/callback?code=c&state=STATE",
     "video-inspiration-radar://oauth/wrong?code=c&state=STATE",
     "video-inspiration-radar://user:pass@oauth/callback?code=c&state=STATE",
+    "video-inspiration-radar://oauth:123/callback?code=c&state=STATE",
     "video-inspiration-radar://oauth/callback?state=STATE",
     "video-inspiration-radar://oauth/callback?code=c",
     "video-inspiration-radar://oauth/callback?code=c&code=d&state=STATE",
