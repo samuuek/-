@@ -89,7 +89,7 @@ describe("SoftwareAccount", () => {
 
   it.each([
     ["Cloud service is unavailable", "云端账号接口暂时不可用"],
-    ["Cloud sign-in could not be completed", "登录响应校验失败"],
+    ["Cloud sign-in could not be completed", "登录流程未能完成"],
   ])("shows a sanitized unavailable category for %s", async (error, visibleCopy) => {
     installCloudApi({
       ...snapshot("unavailable"),
