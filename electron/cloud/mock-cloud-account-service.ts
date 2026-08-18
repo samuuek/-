@@ -1,4 +1,5 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { renameSync } from "node:fs";
 import { dirname } from "node:path";
 
 import type { CloudAccountProfile } from "./cloud-account-contract";
@@ -45,6 +46,7 @@ interface MockCloudAccountServiceOptions {
 }
 
 interface MockCloudAccountFileSystem {
+  commit(fromPath: string, toPath: string): void;
   mkdir(path: string): Promise<unknown>;
   readFile(path: string): Promise<string>;
   remove(path: string): Promise<void>;
@@ -61,6 +63,7 @@ export class MockCloudAccountService {
   #shuttingDown = false;
   #callbackConsumed = false;
   #shutdownPromise: Promise<void> | null = null;
+  #shutdownDeadlineAtMs: number | null = null;
 
   constructor(options: MockCloudAccountServiceOptions = {}) {
     this.#stateFilePath = options.stateFilePath;
@@ -69,6 +72,7 @@ export class MockCloudAccountService {
       ? options.shutdownTimeoutMs
       : 2_000;
     this.#fileSystem = options.fileSystem ?? {
+      commit: (fromPath, toPath) => renameSync(fromPath, toPath),
       mkdir: (filePath) => mkdir(dirname(filePath), { recursive: true }),
       readFile: (filePath) => readFile(filePath, "utf8"),
       remove: (filePath) => rm(filePath, { force: true }),
@@ -135,22 +139,25 @@ export class MockCloudAccountService {
 
   async #completeCallback(): Promise<CloudAccountSnapshot> {
     if (this.#stateFilePath !== undefined) {
+      const partialPath = `${this.#stateFilePath}.partial`;
       try {
         await this.#fileSystem.mkdir(this.#stateFilePath);
         if (this.#shuttingDown) return this.snapshot();
         await this.#fileSystem.writeFile(
-          this.#stateFilePath,
+          partialPath,
           JSON.stringify({ schemaVersion: 1, authenticated: true }),
         );
         if (this.#shuttingDown) {
-          await this.#fileSystem.remove(this.#stateFilePath).catch(() => undefined);
+          await this.#cleanupPartialWithinShutdownDeadline(partialPath);
           return this.snapshot();
         }
+        this.#fileSystem.commit(partialPath, this.#stateFilePath);
       } catch {
         if (this.#shuttingDown) {
-          await this.#fileSystem.remove(this.#stateFilePath).catch(() => undefined);
+          await this.#cleanupPartialWithinShutdownDeadline(partialPath);
           return this.snapshot();
         }
+        await consumeCleanup(() => this.#fileSystem.remove(partialPath));
         // The E2E identity stays memory-only when its non-secret restart marker cannot be written.
       }
     }
@@ -198,20 +205,29 @@ export class MockCloudAccountService {
     if (this.#shutdownPromise !== null) return this.#shutdownPromise;
     const callbackWasPending = this.#pendingCallbacks.size > 0;
     this.#shuttingDown = true;
+    this.#shutdownDeadlineAtMs = Date.now() + this.#shutdownTimeoutMs;
     this.#callbackConsumed = true;
     this.#listeners.clear();
     this.#state = immutableSnapshot(UNAVAILABLE);
     const pendingCallbacks = [...this.#pendingCallbacks];
     this.#shutdownPromise = (async () => {
+      const cleanup: Promise<void>[] = [];
       if (callbackWasPending && this.#stateFilePath !== undefined) {
-        await this.#fileSystem.remove(this.#stateFilePath).catch(() => undefined);
+        cleanup.push(consumeCleanup(() => this.#fileSystem.remove(`${this.#stateFilePath}.partial`)));
       }
-      await waitForSettlement(pendingCallbacks, this.#shutdownTimeoutMs);
-      if (callbackWasPending && this.#stateFilePath !== undefined) {
-        await this.#fileSystem.remove(this.#stateFilePath).catch(() => undefined);
-      }
+      await waitUntilDeadline([...pendingCallbacks, ...cleanup], this.#shutdownDeadlineAtMs!);
     })();
     return this.#shutdownPromise;
+  }
+
+  async #cleanupPartialWithinShutdownDeadline(partialPath: string): Promise<void> {
+    if (this.#shutdownDeadlineAtMs !== null && Date.now() >= this.#shutdownDeadlineAtMs) return;
+    const cleanup = consumeCleanup(() => this.#fileSystem.remove(partialPath));
+    if (this.#shutdownDeadlineAtMs === null) {
+      await cleanup;
+      return;
+    }
+    await waitUntilDeadline([cleanup], this.#shutdownDeadlineAtMs);
   }
 
   #setUnavailable(): CloudAccountSnapshot {
@@ -227,7 +243,7 @@ export class MockCloudAccountService {
   }
 }
 
-async function waitForSettlement(operations: readonly Promise<unknown>[], timeoutMs: number): Promise<void> {
+async function waitUntilDeadline(operations: readonly Promise<unknown>[], deadlineAtMs: number): Promise<void> {
   if (operations.length === 0) return;
   const settlement = Promise.allSettled(operations).then(() => undefined);
   await new Promise<void>((resolve) => {
@@ -238,9 +254,17 @@ async function waitForSettlement(operations: readonly Promise<unknown>[], timeou
       clearTimeout(timeout);
       resolve();
     };
-    const timeout = setTimeout(finish, timeoutMs);
+    const timeout = setTimeout(finish, Math.max(0, deadlineAtMs - Date.now()));
     void settlement.then(finish);
   });
+}
+
+function consumeCleanup(operation: () => Promise<void>): Promise<void> {
+  try {
+    return operation().then(() => undefined, () => undefined);
+  } catch {
+    return Promise.resolve();
+  }
 }
 
 function isMissingFile(error: unknown): boolean {

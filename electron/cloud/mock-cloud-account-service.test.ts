@@ -1,3 +1,4 @@
+import { renameSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -147,6 +148,7 @@ describe("MockCloudAccountService", () => {
       stateFilePath,
       shutdownTimeoutMs: 5,
       fileSystem: {
+        commit: () => undefined,
         mkdir: blockedMkdir,
         readFile: (filePath) => readFile(filePath, "utf8"),
         remove: (filePath) => rm(filePath, { force: true }),
@@ -162,6 +164,81 @@ describe("MockCloudAccountService", () => {
 
     expect(blockedMkdir).toHaveBeenCalledOnce();
     expect(Date.now() - startedAt).toBeLessThan(250);
+    expect(service.snapshot().status).toBe("unavailable");
+    await expect(readFile(stateFilePath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("uses one shutdown deadline when callback persistence and cleanup never settle", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "radar-cloud-e2e-absolute-deadline-"));
+    const stateFilePath = path.join(directory, "cloud-account-e2e-state.json");
+    let notifyWriteStarted!: () => void;
+    const writeStarted = new Promise<void>((resolve) => { notifyWriteStarted = resolve; });
+    const never = () => new Promise<void>(() => undefined);
+    const service = new MockCloudAccountService({
+      stateFilePath,
+      shutdownTimeoutMs: 5,
+      fileSystem: {
+        commit: () => undefined,
+        mkdir: async () => undefined,
+        readFile: (filePath) => readFile(filePath, "utf8"),
+        remove: never,
+        writeFile: () => {
+          notifyWriteStarted();
+          return never();
+        },
+      },
+    });
+
+    await service.startLogin();
+    void service.handleCallback("video-inspiration-radar://oauth/callback?code=e2e-code&state=e2e-state");
+    await writeStarted;
+    const shutdownFinished = await Promise.race([
+      service.shutdown().then(() => true),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), 100)),
+    ]);
+
+    expect(shutdownFinished).toBe(true);
+    expect(service.snapshot().status).toBe("unavailable");
+    await expect(readFile(stateFilePath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("never commits a late callback marker when shutdown cleanup hangs", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "radar-cloud-e2e-late-write-"));
+    const stateFilePath = path.join(directory, "cloud-account-e2e-state.json");
+    let notifyWriteStarted!: () => void;
+    let releaseWrite!: () => void;
+    const writeStarted = new Promise<void>((resolve) => { notifyWriteStarted = resolve; });
+    const writeRelease = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    const service = new MockCloudAccountService({
+      stateFilePath,
+      shutdownTimeoutMs: 5,
+      fileSystem: {
+        commit: (fromPath, toPath) => renameSync(fromPath, toPath),
+        mkdir: async () => undefined,
+        readFile: (filePath) => readFile(filePath, "utf8"),
+        remove: () => new Promise<void>(() => undefined),
+        writeFile: async (filePath, value) => {
+          notifyWriteStarted();
+          await writeRelease;
+          await writeFile(filePath, value, "utf8");
+        },
+      },
+    });
+
+    await service.startLogin();
+    const pendingCallback = service.handleCallback(
+      "video-inspiration-radar://oauth/callback?code=e2e-code&state=e2e-state",
+    );
+    await writeStarted;
+    const pendingShutdown = service.shutdown();
+    releaseWrite();
+    await pendingShutdown;
+    const callbackFinished = await Promise.race([
+      pendingCallback.then(() => true),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), 100)),
+    ]);
+
+    expect(callbackFinished).toBe(true);
     expect(service.snapshot().status).toBe("unavailable");
     await expect(readFile(stateFilePath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   });
