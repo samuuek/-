@@ -24,8 +24,8 @@ import {
   createApplicationStartupLifecycle,
   createWindowCloseHandler,
   initializeCloudAccountApplication,
-  initializePlatformRuntime,
 } from "./main-runtime";
+import { initializePlatformRuntime } from "./mock-platform-runtime";
 import { createCloudAccountRuntime, type CloudAccountRuntime } from "./cloud/cloud-account-runtime";
 import { MockCloudAccountService } from "./cloud/mock-cloud-account-service";
 import type { SearchIpcLifecycle } from "./ipc/search-ipc";
@@ -87,6 +87,10 @@ let runtimeSessionManager: RuntimeSessionManager | null = null;
 let cloudAccountRuntime: CloudAccountRuntime | null = null;
 let stopCloudAccountIpc = (): void => undefined;
 const startupLifecycle = createApplicationStartupLifecycle();
+
+app.on("second-instance", (_event, argv) => {
+  cloudAccountRuntime?.routeSecondInstance(argv);
+});
 
 function createWindow() {
   const window = new BrowserWindow({

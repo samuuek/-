@@ -4,9 +4,9 @@ import {
   createApplicationStartupLifecycle,
   createWindowCloseHandler,
   initializeCloudAccountApplication,
-  initializePlatformRuntime,
   startSingleInstanceApplication,
 } from "./main-runtime";
+import { initializePlatformRuntime } from "./mock-platform-runtime";
 import type { CloudAccountSnapshot } from "./cloud/cloud-account-service";
 
 function signedOutSnapshot(): CloudAccountSnapshot {

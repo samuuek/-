@@ -27,6 +27,8 @@ const UNAVAILABLE: CloudAccountSnapshot = {
   error: "Cloud service is unavailable",
 };
 
+const CALLBACK_URL = "video-inspiration-radar://oauth/callback?code=e2e-code&state=e2e-state";
+
 function immutableSnapshot(snapshot: CloudAccountSnapshot): CloudAccountSnapshot {
   const result = structuredClone(snapshot);
   if (result.profile !== null) {
@@ -45,6 +47,7 @@ export class MockCloudAccountService {
   readonly #listeners = new Set<(snapshot: CloudAccountSnapshot) => void>();
   #state = immutableSnapshot(SIGNED_OUT);
   #shuttingDown = false;
+  #callbackConsumed = false;
 
   constructor(options: MockCloudAccountServiceOptions = {}) {
     this.#stateFilePath = options.stateFilePath;
@@ -85,7 +88,17 @@ export class MockCloudAccountService {
       this.#setUnavailable();
       return { status: "unavailable" };
     }
-    if (this.#state.status === "authenticated") return { status: "busy" };
+    if (this.#state.status === "authorizing" || this.#state.status === "authenticated") return { status: "busy" };
+    this.#callbackConsumed = false;
+    this.#publish({ status: "authorizing", profile: null, persistence: "memory-only", error: null });
+    return { status: "browser-opened" };
+  }
+
+  async handleCallback(rawUrl: string): Promise<CloudAccountSnapshot> {
+    if (this.#shuttingDown || this.#state.status !== "authorizing" || this.#callbackConsumed || rawUrl !== CALLBACK_URL) {
+      return this.snapshot();
+    }
+    this.#callbackConsumed = true;
     if (this.#stateFilePath !== undefined) {
       try {
         await mkdir(dirname(this.#stateFilePath), { recursive: true });
@@ -95,21 +108,26 @@ export class MockCloudAccountService {
       }
     }
     this.#publish({ status: "authenticated", profile: PROFILE, persistence: "memory-only", error: null });
-    return { status: "browser-opened" };
-  }
-
-  async handleCallback(_rawUrl: string): Promise<CloudAccountSnapshot> {
     return this.snapshot();
   }
 
   async cancelLogin(): Promise<CloudAccountSnapshot> {
+    if (this.#state.status === "authorizing") this.#publish(SIGNED_OUT);
     return this.snapshot();
   }
 
   async refresh(): Promise<CloudAccountSnapshot> {
     if (this.#shuttingDown) return this.#setUnavailable();
-    if (this.#state.profile !== null) {
+    if (this.#state.status === "offline-cached") {
       this.#publish({ status: "authenticated", profile: PROFILE, persistence: "memory-only", error: null });
+    } else if (this.#state.status === "authenticated") {
+      if (this.#stateFilePath !== undefined) await rm(this.#stateFilePath, { force: true }).catch(() => undefined);
+      this.#publish({
+        status: "expired",
+        profile: null,
+        persistence: "memory-only",
+        error: "Authentication expired",
+      });
     }
     return this.snapshot();
   }
