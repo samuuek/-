@@ -90,4 +90,88 @@ describe("preload trending bridge", () => {
       ["radar:export:history"],
     ]);
   });
+
+  it("exposes the exact zero-argument cloud account bridge", async () => {
+    const snapshot = { status: "signed-out", profile: null, persistence: "encrypted", error: null };
+    invoke
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce({ status: "browser-opened" })
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce(snapshot);
+    const api = exposeInMainWorld.mock.calls[0][1] as RadarApi;
+    const cloudAccount = api.cloudAccount!;
+
+    await cloudAccount.snapshot();
+    await cloudAccount.startLogin();
+    await cloudAccount.cancelLogin();
+    await cloudAccount.refresh();
+    await cloudAccount.logout();
+
+    expect(Object.keys(cloudAccount).sort()).toEqual([
+      "cancelLogin",
+      "logout",
+      "onProgress",
+      "refresh",
+      "snapshot",
+      "startLogin",
+    ]);
+    expect(invoke.mock.calls).toEqual([
+      ["radar:cloud-account:snapshot"],
+      ["radar:cloud-account:start-login"],
+      ["radar:cloud-account:cancel-login"],
+      ["radar:cloud-account:refresh"],
+      ["radar:cloud-account:logout"],
+    ]);
+  });
+
+  it("deduplicates cloud progress globally, sanitizes snapshots, and removes the listener", () => {
+    const api = exposeInMainWorld.mock.calls[0][1] as RadarApi;
+    const listener = vi.fn();
+    const firstCleanup = api.cloudAccount!.onProgress(listener);
+    const secondCleanup = api.cloudAccount!.onProgress(listener);
+    const handler = on.mock.calls.at(-1)![1];
+    const unsafe = {
+      status: "authenticated",
+      profile: {
+        id: "user_Account1",
+        displayName: "灵感用户",
+        maskedEmail: "u***@example.com",
+        plan: "free",
+        capabilities: ["cloudAccountV1"],
+        updatedAt: "2026-08-18T08:00:00.000Z",
+        rawClerkObject: { secret: "SECRET" },
+      },
+      persistence: "encrypted",
+      error: null,
+      accessToken: "ACCESS_SECRET",
+    };
+
+    expect(on).toHaveBeenCalledTimes(1);
+    handler({}, unsafe);
+    expect(listener).toHaveBeenCalledOnce();
+    const received = listener.mock.calls[0][0];
+    expect(received).toEqual({
+      status: "authenticated",
+      profile: {
+        id: "user_Account1",
+        displayName: "灵感用户",
+        maskedEmail: "u***@example.com",
+        plan: "free",
+        capabilities: ["cloudAccountV1"],
+        updatedAt: "2026-08-18T08:00:00.000Z",
+      },
+      persistence: "encrypted",
+      error: null,
+    });
+    expect(Object.isFrozen(received)).toBe(true);
+    expect(Object.isFrozen(received.profile)).toBe(true);
+    expect(Object.isFrozen(received.profile.capabilities)).toBe(true);
+    expect(JSON.stringify(received)).not.toContain("SECRET");
+
+    firstCleanup();
+    secondCleanup();
+    expect(removeListener).toHaveBeenCalledOnce();
+    expect(removeListener).toHaveBeenCalledWith("radar:cloud-account:progress", handler);
+  });
 });

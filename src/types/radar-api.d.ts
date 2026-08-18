@@ -15,6 +15,25 @@ import type { ExportHistoryEntry, ExportPreview, ExportResult, ExportSaveRequest
 export type AccountStatus = "logged-out" | "authenticated" | "expired" | "verification-required";
 export type PlatformAccountStatuses = Record<Platform, AccountStatus>;
 export type ModelStatus = "not-installed" | "stopped" | "ready" | "error";
+export type CloudAccountStatus = "signed-out" | "authorizing" | "authenticated" | "offline-cached" | "expired" | "unavailable";
+
+export interface CloudAccountProfile {
+  id: string;
+  displayName: string;
+  maskedEmail: string;
+  plan: "free";
+  capabilities: ["cloudAccountV1"];
+  updatedAt: string;
+}
+
+export interface CloudAccountSnapshot {
+  status: CloudAccountStatus;
+  profile: CloudAccountProfile | null;
+  persistence: "encrypted" | "memory-only";
+  error: string | null;
+}
+
+export type CloudAccountStartResult = { status: "browser-opened" | "busy" | "unavailable" };
 
 export interface LocalModelInfo {
   name: string;
@@ -72,6 +91,14 @@ export interface SearchRecoveryNoticeState {
 }
 
 export interface RadarApi {
+  cloudAccount?: {
+    snapshot(): Promise<CloudAccountSnapshot>;
+    startLogin(): Promise<CloudAccountStartResult>;
+    cancelLogin(): Promise<CloudAccountSnapshot>;
+    refresh(): Promise<CloudAccountSnapshot>;
+    logout(): Promise<CloudAccountSnapshot>;
+    onProgress(listener: (snapshot: CloudAccountSnapshot) => void): () => void;
+  };
   accounts?: {
     getStatus(platform: Platform): Promise<AccountStatus>;
     openLogin(platform: Platform): Promise<AccountStatus>;

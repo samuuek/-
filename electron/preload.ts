@@ -1,5 +1,14 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { AnalysisProgressEvent, RadarApi, SearchProgressEvent, TrendingProgressEvent } from "../src/types/radar-api";
+import type { AnalysisProgressEvent, CloudAccountSnapshot, RadarApi, SearchProgressEvent, TrendingProgressEvent } from "../src/types/radar-api";
+
+const CLOUD_ACCOUNT_CHANNELS = {
+  snapshot: "radar:cloud-account:snapshot",
+  startLogin: "radar:cloud-account:start-login",
+  cancelLogin: "radar:cloud-account:cancel-login",
+  refresh: "radar:cloud-account:refresh",
+  logout: "radar:cloud-account:logout",
+  progress: "radar:cloud-account:progress",
+} as const;
 
 const SEARCH_CHANNELS = {
   start: "radar:search:start",
@@ -41,7 +50,55 @@ const EXPORT_CHANNELS = {
   history: "radar:export:history",
 } as const;
 
+function sanitizedCloudAccountSnapshot(snapshot: CloudAccountSnapshot): CloudAccountSnapshot {
+  const profile = snapshot.profile === null ? null : Object.freeze({
+    id: snapshot.profile.id,
+    displayName: snapshot.profile.displayName,
+    maskedEmail: snapshot.profile.maskedEmail,
+    plan: snapshot.profile.plan,
+    capabilities: Object.freeze([snapshot.profile.capabilities[0]]) as ["cloudAccountV1"],
+    updatedAt: snapshot.profile.updatedAt,
+  });
+  return Object.freeze({
+    status: snapshot.status,
+    profile,
+    persistence: snapshot.persistence,
+    error: snapshot.error,
+  });
+}
+
+const cloudProgressListeners = new Map<(snapshot: CloudAccountSnapshot) => void, number>();
+const cloudProgressHandler = (_event: Electron.IpcRendererEvent, snapshot: CloudAccountSnapshot) => {
+  const sanitized = sanitizedCloudAccountSnapshot(snapshot);
+  for (const listener of cloudProgressListeners.keys()) listener(sanitized);
+};
+
+function onCloudAccountProgress(listener: (snapshot: CloudAccountSnapshot) => void): () => void {
+  const installGlobalListener = cloudProgressListeners.size === 0;
+  cloudProgressListeners.set(listener, (cloudProgressListeners.get(listener) ?? 0) + 1);
+  if (installGlobalListener) ipcRenderer.on(CLOUD_ACCOUNT_CHANNELS.progress, cloudProgressHandler);
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    const registrations = cloudProgressListeners.get(listener);
+    if (registrations === 1) cloudProgressListeners.delete(listener);
+    else if (registrations !== undefined) cloudProgressListeners.set(listener, registrations - 1);
+    if (cloudProgressListeners.size === 0) {
+      ipcRenderer.removeListener(CLOUD_ACCOUNT_CHANNELS.progress, cloudProgressHandler);
+    }
+  };
+}
+
 const radarApi: RadarApi = {
+  cloudAccount: {
+    snapshot: () => ipcRenderer.invoke(CLOUD_ACCOUNT_CHANNELS.snapshot).then(sanitizedCloudAccountSnapshot),
+    startLogin: () => ipcRenderer.invoke(CLOUD_ACCOUNT_CHANNELS.startLogin).then((result) => Object.freeze({ status: result.status })),
+    cancelLogin: () => ipcRenderer.invoke(CLOUD_ACCOUNT_CHANNELS.cancelLogin).then(sanitizedCloudAccountSnapshot),
+    refresh: () => ipcRenderer.invoke(CLOUD_ACCOUNT_CHANNELS.refresh).then(sanitizedCloudAccountSnapshot),
+    logout: () => ipcRenderer.invoke(CLOUD_ACCOUNT_CHANNELS.logout).then(sanitizedCloudAccountSnapshot),
+    onProgress: onCloudAccountProgress,
+  },
   accounts: {
     getStatus: (platform) => ipcRenderer.invoke(ACCOUNT_CHANNELS.getStatus, platform),
     openLogin: (platform) => ipcRenderer.invoke(ACCOUNT_CHANNELS.openLogin, platform),

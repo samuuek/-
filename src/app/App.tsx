@@ -2,6 +2,7 @@ import { useState } from "react";
 import { SearchPage } from "../features/search/SearchPage";
 import { PlatformAccounts } from "../features/settings/PlatformAccounts";
 import { LocalModelSettings } from "../features/settings/LocalModelSettings";
+import { SoftwareAccount } from "../features/settings/SoftwareAccount";
 import { TrendingPage } from "../features/trending/TrendingPage";
 import { ExportHistory } from "../features/export/ExportHistory";
 
@@ -49,7 +50,7 @@ export function App() {
         {page !== "trending" && (page === "search"
           ? <SearchPage initialSearchText={searchSeed} onSearchJobStarted={setCurrentSearchJobId} />
           : page === "exports" ? <ExportHistory />
-            : <div className="settings-page"><PlatformAccounts /><LocalModelSettings /></div>)}
+            : <div className="settings-page"><SoftwareAccount /><PlatformAccounts /><LocalModelSettings /></div>)}
       </main>
     </div>
   );

@@ -203,7 +203,7 @@ button:disabled { opacity: .42; cursor: not-allowed; box-shadow: none; }
 .export-history-list li > div span { color: var(--accent); font-weight: 750; }
 .export-history-list strong { display: block; margin-top: 12px; font-size: 15px; }
 .export-history-list p { margin: 7px 0 0; overflow-wrap: anywhere; color: var(--muted); font-size: 12px; }
-.platform-accounts, .local-model-settings { width: 100%; }
+.software-account, .platform-accounts, .local-model-settings { width: 100%; }
 .settings-header { margin-bottom: 28px; }
 .settings-header h2 { margin: 0; color: #111827; font-size: clamp(30px, 4vw, 42px); letter-spacing: -.04em; }
 .settings-header p { margin: 12px 0 0; color: var(--muted); font-size: 14px; }
@@ -215,6 +215,18 @@ button:disabled { opacity: .42; cursor: not-allowed; box-shadow: none; }
 .account-status--expired { color: #b45309; }
 .account-status--verification-required { color: var(--accent); }
 .account-actions { display: flex; gap: 9px; flex-shrink: 0; }
+.software-account-card { padding: 24px; border: 1px solid var(--border); border-radius: 20px; background: var(--surface); box-shadow: var(--shadow); }
+.software-account-card__identity { display: flex; align-items: center; gap: 14px; }
+.software-account-card__identity h3 { margin: 0; font-size: 19px; }
+.software-account-card__identity p { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
+.software-account-avatar { display: grid; place-items: center; flex: 0 0 48px; width: 48px; height: 48px; border-radius: 15px; background: var(--accent-soft); color: var(--accent); font-size: 16px; font-weight: 800; }
+.software-account-plan { display: inline-block; margin-top: 9px; padding: 4px 8px; border-radius: 999px; background: #eef8f3; color: #188653; font-size: 11px; font-weight: 750; }
+.software-account-status { margin: 18px 0 0; color: var(--muted); font-size: 13px; font-weight: 700; }
+.software-account-status--authenticated { color: #188653; }
+.software-account-status--authorizing { color: var(--accent); }
+.software-account-status--offline-cached, .software-account-status--expired, .software-account-status--unavailable { color: #b45309; }
+.software-account-persistence { margin: 7px 0 0; color: var(--muted); font-size: 12px; }
+.software-account-actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 18px; }
 .model-card { padding: 24px; border: 1px solid var(--border); border-radius: 20px; background: var(--surface); box-shadow: var(--shadow); }
 .model-card__status { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
 .model-card__status span, .model-details dt { color: var(--muted); font-size: 12px; }

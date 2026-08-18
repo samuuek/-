@@ -71,6 +71,10 @@ describe("App", () => {
 
     expect(screen.getByRole("heading", { name: "平台账号" })).toBeVisible();
     expect(screen.getByRole("heading", { name: "本地模型" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "软件账号" })).toBeVisible();
+    expect(screen.getByText("软件账号服务暂时不可用")).toBeVisible();
+    expect(await screen.findByRole("button", { name: "抖音 扫码登录" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "小红书 扫码登录" })).toBeEnabled();
   });
 
   it("takes a trending topic into search with its hashtag prefilled", async () => {
