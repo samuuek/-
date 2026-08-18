@@ -53,6 +53,7 @@ for (const requiredEntry of [
   "/dist/electron/main-runtime.js",
   "/dist/electron/preload.js",
   "/dist/electron/cloud/cloud-account-production.json",
+  "/dist/electron/cloud/cloud-account-production-schema.cjs",
   "/dist/renderer/index.html",
   "/dist/electron/db/migrations/001-initial.sql",
   "/dist/electron/db/migrations/002-result-snapshots-and-outcomes.sql",

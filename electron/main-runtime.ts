@@ -20,12 +20,65 @@ interface CloudAccountApplicationRuntime {
   shutdown(): Promise<void>;
 }
 
+export interface ApplicationStartupLifecycle {
+  run<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T | null>;
+  shutdown(): Promise<void>;
+}
+
+interface ApplicationStartupLifecycleOptions {
+  joinTimeoutMs?: number;
+}
+
+const DEFAULT_STARTUP_JOIN_TIMEOUT_MS = 2_000;
+
+export function createApplicationStartupLifecycle(
+  options: ApplicationStartupLifecycleOptions = {},
+): ApplicationStartupLifecycle {
+  const joinTimeoutMs = options.joinTimeoutMs ?? DEFAULT_STARTUP_JOIN_TIMEOUT_MS;
+  if (!Number.isFinite(joinTimeoutMs) || joinTimeoutMs < 0) {
+    throw new Error("Application startup join deadline is invalid");
+  }
+  const controller = new AbortController();
+  let stopping = false;
+  let active: Promise<unknown> | null = null;
+
+  return {
+    async run<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T | null> {
+      if (stopping) return null;
+      const current = operation(controller.signal);
+      active = current;
+      try {
+        return await current;
+      } finally {
+        if (active === current) active = null;
+      }
+    },
+
+    async shutdown(): Promise<void> {
+      if (!stopping) {
+        stopping = true;
+        controller.abort();
+      }
+      const current = active;
+      if (current === null) return;
+      const settlement = current.then(() => undefined, () => undefined);
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<void>((resolve) => {
+        timeout = setTimeout(resolve, joinTimeoutMs);
+      });
+      await Promise.race([settlement, deadline]);
+      if (timeout !== undefined) clearTimeout(timeout);
+    },
+  };
+}
+
 interface CloudAccountApplicationOptions<TCloudRuntime extends CloudAccountApplicationRuntime> {
+  lifecycle?: ApplicationStartupLifecycle;
   whenReady(): Promise<unknown>;
   createService(): CloudAccountApplicationService;
   createRuntime(service: CloudAccountApplicationService): TCloudRuntime;
   registerIpc(service: CloudAccountApplicationService): () => void;
-  initializeLocalRuntime(): Promise<void>;
+  initializeLocalRuntime(signal: AbortSignal): Promise<void>;
   createWindow(): void;
 }
 
@@ -106,15 +159,21 @@ export async function initializeCloudAccountApplication<TCloudRuntime extends Cl
   service: CloudAccountApplicationService;
   runtime: TCloudRuntime;
   stopCloudIpc(): void;
-}> {
-  await options.whenReady();
-  const service = createFailClosedService(options.createService);
-  const runtime = options.createRuntime(service);
-  const stopCloudIpc = options.registerIpc(service);
-  await runtime.initialize();
-  await options.initializeLocalRuntime();
-  options.createWindow();
-  return { service, runtime, stopCloudIpc };
+} | null> {
+  const lifecycle = options.lifecycle ?? createApplicationStartupLifecycle();
+  return lifecycle.run(async (signal) => {
+    await options.whenReady();
+    if (signal.aborted) return null;
+    const service = createFailClosedService(options.createService);
+    const runtime = options.createRuntime(service);
+    const stopCloudIpc = options.registerIpc(service);
+    await runtime.initialize();
+    if (signal.aborted) return null;
+    await options.initializeLocalRuntime(signal);
+    if (signal.aborted) return null;
+    options.createWindow();
+    return { service, runtime, stopCloudIpc };
+  });
 }
 
 interface SingleInstanceApplication {
@@ -182,6 +241,7 @@ export function initializePlatformRuntime<TSessionManager, TConnector, TSearchSe
 }
 
 export interface ApplicationShutdownOptions {
+  shutdownStartup?(): Promise<void>;
   stopCloudIpc(): void;
   shutdownCloud(): Promise<void>;
   shutdownSearch(): Promise<void>;
@@ -222,12 +282,14 @@ export function createApplicationShutdown(options: ApplicationShutdownOptions) {
     // Guard synchronous reentry while stopping new cloud work constructs the real drain.
     pending = Promise.resolve();
     pending = (async () => {
+      const startupShutdown = beginCleanup(options.shutdownStartup ?? (() => Promise.resolve()));
       try {
         options.stopCloudIpc();
       } catch {
         // Continue with the bounded cloud drain even if IPC teardown is already partial.
       }
       await beginCleanup(options.shutdownCloud);
+      await startupShutdown;
       const analysisShutdown = beginCleanup(options.shutdownAnalysis);
       const exportShutdown = beginCleanup(options.shutdownExport ?? (() => Promise.resolve()));
       try {

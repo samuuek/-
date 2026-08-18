@@ -21,6 +21,7 @@ import { DouyinConnector } from "../src/connectors/douyin/douyin-connector";
 import { XiaohongshuConnector } from "../src/connectors/xiaohongshu/xiaohongshu-connector";
 import {
   createApplicationShutdown,
+  createApplicationStartupLifecycle,
   createWindowCloseHandler,
   initializeCloudAccountApplication,
   initializePlatformRuntime,
@@ -85,6 +86,7 @@ let exportIpcLifecycle: ExportIpcLifecycle | null = null;
 let runtimeSessionManager: RuntimeSessionManager | null = null;
 let cloudAccountRuntime: CloudAccountRuntime | null = null;
 let stopCloudAccountIpc = (): void => undefined;
+const startupLifecycle = createApplicationStartupLifecycle();
 
 function createWindow() {
   const window = new BrowserWindow({
@@ -111,6 +113,7 @@ function createWindow() {
 }
 
 void initializeCloudAccountApplication({
+  lifecycle: startupLifecycle,
   whenReady: () => app.whenReady(),
   createService: () => new MockCloudAccountService({
     stateFilePath: path.join(app.getPath("userData"), "cloud-account-e2e-state.json"),
@@ -148,8 +151,9 @@ void initializeCloudAccountApplication({
     };
     return stopCloudAccountIpc;
   },
-  initializeLocalRuntime: async () => {
+  initializeLocalRuntime: async (signal) => {
   await TempMediaLease.cleanupExpired({ maxAgeMs: 24 * 60 * 60 * 1_000 });
+  if (signal.aborted) return;
   const browserPolicy = new BrowserPolicy({
     isRetryableNavigationError: isRetryablePlaywrightNavigationError,
   });
@@ -255,6 +259,7 @@ void initializeCloudAccountApplication({
         logger: applicationLogger,
       })
     : null;
+  if (signal.aborted) return;
   const analysisService = new AnalysisService({
     repository,
     modelRuntime,
@@ -316,6 +321,7 @@ app.on("window-all-closed", () => {
 });
 
 const shutdownApplication = createApplicationShutdown({
+  shutdownStartup: () => startupLifecycle.shutdown(),
   stopCloudIpc: () => stopCloudAccountIpc(),
   shutdownCloud: () => cloudAccountRuntime?.shutdown() ?? Promise.resolve(),
   shutdownSearch: () => searchIpcLifecycle?.shutdown() ?? Promise.resolve(),

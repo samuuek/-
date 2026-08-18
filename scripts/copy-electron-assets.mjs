@@ -13,3 +13,7 @@ const cloudConfigSource = join("electron", "cloud", "cloud-account-production.js
 const cloudConfigDestinationDirectory = join("dist", "electron", "cloud");
 mkdirSync(cloudConfigDestinationDirectory, { recursive: true });
 copyFileSync(cloudConfigSource, join(cloudConfigDestinationDirectory, "cloud-account-production.json"));
+copyFileSync(
+  join("electron", "cloud", "cloud-account-production-schema.cjs"),
+  join(cloudConfigDestinationDirectory, "cloud-account-production-schema.cjs"),
+);

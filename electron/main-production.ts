@@ -27,6 +27,7 @@ import { registerTrendingIpc, type TrendingIpcLifecycle } from "./ipc/trending-i
 import { applicationLogger } from "./logging/redacting-logger";
 import {
   createApplicationShutdown,
+  createApplicationStartupLifecycle,
   initializeCloudAccountApplication,
   startSingleInstanceApplication,
 } from "./main-runtime";
@@ -49,6 +50,7 @@ const cloudAccountRuntimeState: { current: CloudAccountRuntime | null } = { curr
 let stopCloudAccountIpc = (): void => undefined;
 
 function startPrimaryInstance(): void {
+const startupLifecycle = createApplicationStartupLifecycle();
 const requestedUserDataDirectory = app.commandLine.getSwitchValue("user-data-dir").trim();
 const applicationUserDataDirectory = requestedUserDataDirectory === ""
   ? path.join(app.getPath("appData"), "video-inspiration-radar")
@@ -90,6 +92,7 @@ function createWindow() {
 }
 
 void initializeCloudAccountApplication({
+  lifecycle: startupLifecycle,
   whenReady: () => app.whenReady(),
   createService: () => {
     const config = loadCloudAccountProductionConfig();
@@ -139,8 +142,9 @@ void initializeCloudAccountApplication({
     };
     return stopCloudAccountIpc;
   },
-  initializeLocalRuntime: async () => {
+  initializeLocalRuntime: async (signal) => {
   await TempMediaLease.cleanupExpired({ maxAgeMs: 24 * 60 * 60 * 1_000 });
+  if (signal.aborted) return;
   const browserPolicy = new BrowserPolicy({ isRetryableNavigationError: isRetryablePlaywrightNavigationError });
   sessionManager = new SessionManager({
     userDataDirectory: applicationUserDataDirectory,
@@ -197,6 +201,7 @@ void initializeCloudAccountApplication({
         processTreeTerminator: createWindowsExactChildTreeTerminator({ systemRoot }),
         logger: applicationLogger,
       });
+  if (signal.aborted) return;
   const analysisService = new AnalysisService({
     repository,
     modelRuntime,
@@ -255,6 +260,7 @@ app.on("window-all-closed", () => {
 });
 
 const shutdownApplication = createApplicationShutdown({
+  shutdownStartup: () => startupLifecycle.shutdown(),
   stopCloudIpc: () => stopCloudAccountIpc(),
   shutdownCloud: () => cloudAccountRuntimeState.current?.shutdown() ?? Promise.resolve(),
   shutdownSearch: () => searchIpcLifecycle?.shutdown() ?? Promise.resolve(),

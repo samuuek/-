@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createApplicationShutdown,
+  createApplicationStartupLifecycle,
   createWindowCloseHandler,
   initializeCloudAccountApplication,
   initializePlatformRuntime,
@@ -120,6 +121,150 @@ describe("startSingleInstanceApplication", () => {
 });
 
 describe("initializeCloudAccountApplication", () => {
+  it("cancels startup before readiness and never starts local runtime or a window after shutdown", async () => {
+    let releaseReady!: () => void;
+    const ready = new Promise<void>((resolve) => { releaseReady = resolve; });
+    const lifecycle = createApplicationStartupLifecycle();
+    const createService = vi.fn(() => createCloudService());
+    const initializeLocalRuntime = vi.fn(async () => undefined);
+    const createWindow = vi.fn();
+    const startup = initializeCloudAccountApplication({
+      lifecycle,
+      whenReady: () => ready,
+      createService,
+      createRuntime: (service) => ({
+        initialize: () => service.initialize().then(() => undefined),
+        routeSecondInstance: vi.fn(),
+        shutdown: () => service.shutdown(),
+      }),
+      registerIpc: () => () => undefined,
+      initializeLocalRuntime,
+      createWindow,
+    });
+    const shutdown = createApplicationShutdown({
+      shutdownStartup: () => lifecycle.shutdown(),
+      stopCloudIpc: vi.fn(),
+      shutdownCloud: async () => undefined,
+      shutdownSearch: async () => undefined,
+      shutdownTrending: async () => undefined,
+      shutdownAnalysis: async () => undefined,
+      closeSessions: async () => undefined,
+      closeDatabase: vi.fn(),
+      quit: vi.fn(),
+    })({ preventDefault: vi.fn() });
+
+    releaseReady();
+    await Promise.all([startup, shutdown]);
+
+    expect(createService).not.toHaveBeenCalled();
+    expect(initializeLocalRuntime).not.toHaveBeenCalled();
+    expect(createWindow).not.toHaveBeenCalled();
+  });
+
+  it("aborts and joins in-progress local startup before local drains and skips the window", async () => {
+    const order: string[] = [];
+    let localSignal!: AbortSignal;
+    let releaseLocal!: () => void;
+    const localPending = new Promise<void>((resolve) => { releaseLocal = resolve; });
+    const lifecycle = createApplicationStartupLifecycle();
+    const startup = initializeCloudAccountApplication({
+      lifecycle,
+      whenReady: async () => undefined,
+      createService: () => createCloudService(),
+      createRuntime: (service) => ({
+        initialize: () => service.initialize().then(() => undefined),
+        routeSecondInstance: vi.fn(),
+        shutdown: () => service.shutdown(),
+      }),
+      registerIpc: () => () => undefined,
+      initializeLocalRuntime: async (signal) => {
+        localSignal = signal;
+        order.push("local-start");
+        await localPending;
+        order.push("local-finish");
+      },
+      createWindow: () => { order.push("window"); },
+    });
+    await vi.waitFor(() => expect(order).toEqual(["local-start"]));
+
+    const shutdown = createApplicationShutdown({
+      shutdownStartup: () => lifecycle.shutdown(),
+      stopCloudIpc: () => { order.push("cloud-ipc-stop"); },
+      shutdownCloud: async () => { order.push("cloud-shutdown"); },
+      shutdownSearch: async () => { order.push("search"); },
+      shutdownTrending: async () => { order.push("trending"); },
+      shutdownAnalysis: async () => { order.push("analysis"); },
+      closeSessions: async () => { order.push("sessions"); },
+      closeDatabase: () => { order.push("database"); },
+      quit: () => { order.push("quit"); },
+    })({ preventDefault: vi.fn() });
+
+    expect(localSignal.aborted).toBe(true);
+    expect(order).toEqual(["local-start", "cloud-ipc-stop", "cloud-shutdown"]);
+    releaseLocal();
+    await Promise.all([startup, shutdown]);
+
+    expect(order).toEqual([
+      "local-start", "cloud-ipc-stop", "cloud-shutdown", "local-finish",
+      "analysis", "search", "trending", "sessions", "database", "quit",
+    ]);
+    expect(order).not.toContain("window");
+  });
+
+  it("bounds startup join while keeping the late window gate closed", async () => {
+    vi.useFakeTimers();
+    try {
+      let markLocalStarted!: () => void;
+      const localStarted = new Promise<void>((resolve) => { markLocalStarted = resolve; });
+      let releaseLocal!: () => void;
+      const localPending = new Promise<void>((resolve) => { releaseLocal = resolve; });
+      const lifecycle = createApplicationStartupLifecycle({ joinTimeoutMs: 25 });
+      const createWindow = vi.fn();
+      const startup = initializeCloudAccountApplication({
+        lifecycle,
+        whenReady: async () => undefined,
+        createService: () => createCloudService(),
+        createRuntime: (service) => ({
+          initialize: () => service.initialize().then(() => undefined),
+          routeSecondInstance: vi.fn(),
+          shutdown: () => service.shutdown(),
+        }),
+        registerIpc: () => () => undefined,
+        initializeLocalRuntime: async () => {
+          markLocalStarted();
+          await localPending;
+        },
+        createWindow,
+      });
+      await localStarted;
+      const closeDatabase = vi.fn();
+      const quit = vi.fn();
+      const shutdown = createApplicationShutdown({
+        shutdownStartup: () => lifecycle.shutdown(),
+        stopCloudIpc: vi.fn(),
+        shutdownCloud: async () => undefined,
+        shutdownSearch: async () => undefined,
+        shutdownTrending: async () => undefined,
+        shutdownAnalysis: async () => undefined,
+        closeSessions: async () => undefined,
+        closeDatabase,
+        quit,
+      })({ preventDefault: vi.fn() });
+
+      await vi.advanceTimersByTimeAsync(25);
+      await shutdown;
+      expect(closeDatabase).toHaveBeenCalledOnce();
+      expect(quit).toHaveBeenCalledOnce();
+      expect(createWindow).not.toHaveBeenCalled();
+
+      releaseLocal();
+      await startup;
+      expect(createWindow).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shares one fail-closed service with protocol routing and IPC and initializes before local runtime and window", async () => {
     const order: string[] = [];
     const ownedService = createCloudService(vi.fn(async () => {
@@ -149,6 +294,8 @@ describe("initializeCloudAccountApplication", () => {
       createWindow: () => { order.push("window"); },
     });
 
+    expect(application).not.toBeNull();
+    if (application === null) throw new Error("startup unexpectedly cancelled");
     expect(routedService).toBe(application.service);
     expect(ipcService).toBe(application.service);
     expect(application.service).not.toBe(ownedService);
@@ -180,6 +327,8 @@ describe("initializeCloudAccountApplication", () => {
       createWindow: () => { order.push("window"); },
     });
 
+    expect(application).not.toBeNull();
+    if (application === null) throw new Error("startup unexpectedly cancelled");
     expect(application.service.snapshot()).toEqual({
       status: "unavailable",
       profile: null,
@@ -219,6 +368,8 @@ describe("initializeCloudAccountApplication", () => {
       createWindow,
     });
 
+    expect(application).not.toBeNull();
+    if (application === null) throw new Error("startup unexpectedly cancelled");
     expect(application.service.snapshot()).toEqual({
       status: "unavailable",
       profile: null,
@@ -306,9 +457,9 @@ describe("initializePlatformRuntime", () => {
     const first = shutdown(firstEvent);
     const repeated = shutdown(repeatedEvent);
     expect(order).toEqual(["cloud-ipc-stop", "cloud-shutdown"]);
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(order).toEqual(["cloud-ipc-stop", "cloud-shutdown", "analysis", "search"]);
+    await vi.waitFor(() => {
+      expect(order).toEqual(["cloud-ipc-stop", "cloud-shutdown", "analysis", "search"]);
+    });
     releaseSearch();
     await Promise.all([first, repeated]);
 

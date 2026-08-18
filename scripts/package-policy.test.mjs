@@ -3,7 +3,6 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { assertReleasePackagePolicy } from "./package-policy.mjs";
-import { parseCloudAccountProductionConfig } from "../electron/cloud/cloud-account-production-config";
 
 const productionConfigEntry = "/dist/electron/cloud/cloud-account-production.json";
 const validProductionConfig = readFileSync(
@@ -51,6 +50,9 @@ describe("assertReleasePackagePolicy", () => {
     ["fixed E2E identity", "/dist/electron/main-production.js", "user_e2e"],
     ["secret environment assignment", "/dist/electron/main-production.js", "CLERK_SECRET_KEY=not-a-real-secret"],
     ["secret JSON value", "/dist/electron/cloud/config.json", '{"CLERK_SECRET_KEY":"not-a-real-secret"}'],
+    ["raw Clerk test secret", "/dist/electron/main-production.js", 'const key = "sk_test_example"'],
+    ["raw Clerk live secret", "/node_modules/example/config.json", '{"key":"sk_live_example"}'],
+    ["raw Clerk test publishable key", "/dist/renderer/index.html", '<meta content="pk_test_example">'],
     ["environment file", "/dist/electron/cloud/.env", "CLERK_SECRET_KEY=not-a-real-secret"],
     ["source map", "/dist/electron/cloud/client.js.map", "{}"],
     ["cloud test", "/dist/electron/cloud/cloud-account-service.test.js", ""],
@@ -68,10 +70,22 @@ describe("assertReleasePackagePolicy", () => {
     expect(() => assertPackage(contents)).toThrow(/production config.*missing/i);
   });
 
-  it("ships a production config that passes the strict loader", () => {
-    const parsed = parseCloudAccountProductionConfig(JSON.parse(validProductionConfig));
-    expect(parsed.schemaVersion).toBe(1);
-    expect(parsed.redirectUri).toBe("video-inspiration-radar://oauth/callback");
+  it.each([
+    ["malformed JSON", "{"],
+    ["stale unsafe endpoint", JSON.stringify({
+      ...JSON.parse(validProductionConfig),
+      apiBaseUrl: "http://stale.invalid",
+    })],
+    ["strict-schema extra field", JSON.stringify({
+      ...JSON.parse(validProductionConfig),
+      endpointOverride: "https://attacker.invalid",
+    })],
+  ])("rejects packaged production config with %s", (_label, packagedConfig) => {
+    const contents = packageContents(new Map([[productionConfigEntry, packagedConfig]]));
+    expect(() => assertPackage(contents)).toThrow(/production config.*invalid/i);
+  });
+
+  it("accepts packaged production config bytes that pass the shared strict loader", () => {
     expect(() => assertPackage(packageContents())).not.toThrow();
   });
 
