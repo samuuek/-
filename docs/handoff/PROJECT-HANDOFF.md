@@ -10,8 +10,8 @@
 
 - 项目目录：`C:\Users\76518\Desktop\视频灵感雷达\.worktrees\implementation`
 - Git 分支：`feature/implementation`
-- 最终验收提交：`44f166b docs: record windows release acceptance`
-- 已验收源码基线：`7166c3f fix: exclude mock artifacts from release package`
+- 已验收源码基线：`3be37cddea809eeaada1460fff492b7f734ef1df fix: harden cloud account packaged acceptance`
+- Task 8 验收文档提交：见当前分支最新的 `docs: verify cloud account release`
 - 应用版本：`0.1.0`
 - 正式安装包：`release\视频灵感雷达-0.1.0-x64-setup.exe`
 - 正式免安装程序：`release\win-unpacked\视频灵感雷达.exe`
@@ -19,8 +19,8 @@
 
 SHA-256：
 
-- 安装包：`7E9B4BD097C8189EBCC65DFFE23A046F25DA54BB67BFAC86D732DC6DC3A4ABDF`
-- 正式 EXE：`8A50F5C7C76BDD882F2F39338C0A51CAB66C46518668AB68BE6773381846C03F`
+- 安装包：`1568912FC785F6467EA28AE74F20FD64A8BC4D6F1F1B990D268CF29B6CB5C892`
+- 正式 EXE：`AF5C8C69619B09F260653F53DFF8EF8BC90E156D5E9915B185FCFA037BF449F7`
 
 `release/` 是本机生成的忽略目录，二进制没有提交到 Git。换电脑或清理工作区后，需要重新执行 Windows 打包命令生成。
 
@@ -38,22 +38,25 @@ SHA-256：
 - Excel 支持当前筛选结果或仅已选择；保存前预览、一次性快照、原子写入、文件占用提示、导出历史。
 - 严格诊断日志白名单，不记录密码、Cookie、令牌、提示词、识别文本或临时媒体路径。
 - 正式包与 E2E 测试包彻底隔离；正式 ASAR 不含测试、夹具、source map、mock/mocking 模块或入口。
+- 独立软件账号：系统浏览器 Clerk OAuth PKCE、Vercel 严格 `/api/v1/me`、一次性 Windows 协议回调、加密 refresh/脱敏缓存、离线状态、刷新、过期与退出；不会改变抖音/小红书平台会话或本地业务功能。
 
 ## 4. 自动验收状态
 
 最新发布门禁记录：
 
-- Vitest：58 个文件、694 项测试通过。
-- 类型检查：通过。
-- 生产构建：通过。
+- Vitest：76 个文件、943 项测试通过。
+- 根项目与 Cloud 类型检查：通过。
+- Electron 与 Cloud 生产构建：通过。
 - 正式 Windows 打包：通过。
-- 正式包验证：2,617 个 ASAR 条目，禁用项 0。
-- 正式程序攻击参数基础启动：通过，双平台仍为未登录，填写主题后搜索仍禁用，模拟目录未产生数据库。
-- 独立 E2E 测试包：搜索、拆解、真实 Excel 写入与重读、数据库计数、关闭重启恢复通过。
+- 正式包验证：2,630 个 ASAR 条目；独立路径与 1,859 个文本项扫描的禁用项均为 0。
+- 正式程序攻击参数 smoke：通过；软件账号和双平台仍未登录，诱饵目录无文件，token/profile 文件未产生，数据库只在标准 `userData` 根目录。
+- Source Electron E2E：5/5 通过，无 teardown 超时。
+- 最终组合包验收：3/3 通过，包括完整软件账号确定性生命周期、独立 E2E 包工作流和正式包负向 smoke。
 
 详细证据：
 
 - `docs/verification/2026-08-18-release-acceptance.md`
+- `docs/verification/cloud-account.md`
 - `docs/verification/windows-packaging.md`
 - `docs/verification/local-ai-analysis.md`
 - `docs/verification/platform-connectors.md`
@@ -71,6 +74,7 @@ SHA-256：
 6. 在干净的 Windows 10、Windows 11 账号上测试安装、启动、覆盖升级、卸载保留数据、重装恢复、卸载删除数据。
 7. 使用正式证书签名并检查 SmartScreen；当前本地安装包是未签名构建。
 8. 用真实平台和真实模型完成一次端到端日志审查。
+9. 完成真实 Clerk/Vercel 软件账号矩阵：真实邮箱、同实例协议回调、加密重启恢复、断网/重连、退出删除、grant 撤销后过期，以及 Vercel 敏感日志检查。当前自动化只验证确定性 E2E 身份，不能替代这一步。
 
 ## 6. 继续开发时的顺序
 
