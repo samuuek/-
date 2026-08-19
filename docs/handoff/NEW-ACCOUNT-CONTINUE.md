@@ -5,7 +5,7 @@
 ```text
 请继续维护我的 Windows 桌面项目“视频灵感雷达”。
 
-项目目录：C:\Users\76518\Desktop\视频灵感雷达\.worktrees\implementation
+项目目录：D:\AI热点搜索项目\源码\.worktrees\implementation
 分支：feature/implementation
 当前版本：0.1.0
 
