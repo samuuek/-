@@ -11,6 +11,7 @@ import { closeConnectorPage } from "../../src/connectors/shared/page-lifecycle";
 export type { AccountStatus } from "../security/credential-store";
 
 const DEFAULT_PAGE_OPERATION_TIMEOUT_MS = 2_000;
+const DEFAULT_LOGIN_OPERATION_TIMEOUT_MS = 30_000;
 
 const loginUrls: Record<Platform, string> = {
   douyin: "https://www.douyin.com/",
@@ -54,27 +55,36 @@ export type PersistentContextLauncher = (
   options: PersistentContextLaunchOptions,
 ) => Promise<PersistentBrowserContext>;
 
-export const launchPlaywrightPersistentContext: PersistentContextLauncher = async (profileDirectory, options) => {
-  const context = await chromium.launchPersistentContext(profileDirectory, { headless: options.headless });
-  return {
-    close: () => context.close(),
-    openLoginPage: async (url) => {
-      const page = context.pages()[0] ?? await context.newPage();
-      await page.goto(url, { waitUntil: "domcontentloaded" });
-      await page.bringToFront();
-    },
-    detectStatus: async (platform) => {
-      const cookies = await context.cookies(loginUrls[platform]);
-      const authenticatedCookieNames = platform === "douyin"
-        ? new Set(["sessionid", "sessionid_ss"])
-        : new Set(["web_session"]);
-      return cookies.some((cookie) => authenticatedCookieNames.has(cookie.name) && cookie.value.length > 0)
-        ? "authenticated"
-        : "verification-required";
-    },
-    newPage: () => context.newPage(),
+export function createPlaywrightPersistentContextLauncher(
+  browser: Pick<typeof chromium, "launchPersistentContext">,
+): PersistentContextLauncher {
+  return async (profileDirectory, options) => {
+    const context = await browser.launchPersistentContext(profileDirectory, {
+      headless: options.headless,
+      channel: "msedge",
+    });
+    return {
+      close: () => context.close(),
+      openLoginPage: async (url) => {
+        const page = context.pages()[0] ?? await context.newPage();
+        await page.goto(url, { waitUntil: "domcontentloaded" });
+        await page.bringToFront();
+      },
+      detectStatus: async (platform) => {
+        const cookies = await context.cookies(loginUrls[platform]);
+        const authenticatedCookieNames = platform === "douyin"
+          ? new Set(["sessionid", "sessionid_ss"])
+          : new Set(["web_session"]);
+        return cookies.some((cookie) => authenticatedCookieNames.has(cookie.name) && cookie.value.length > 0)
+          ? "authenticated"
+          : "verification-required";
+      },
+      newPage: () => context.newPage(),
+    };
   };
-};
+}
+
+export const launchPlaywrightPersistentContext = createPlaywrightPersistentContextLauncher(chromium);
 
 interface SessionManagerOptions {
   userDataDirectory: string;
@@ -82,13 +92,14 @@ interface SessionManagerOptions {
   launchPersistentContext: PersistentContextLauncher;
   removeProfileDirectory?: (profileDirectory: string) => Promise<void>;
   pageOperationTimeoutMs?: number;
+  loginOperationTimeoutMs?: number;
   now?: () => Date;
 }
 
-function pageOperationTimeoutMs(value: number | undefined): number {
+function operationTimeoutMs(value: number | undefined, fallback: number): number {
   return Number.isSafeInteger(value) && value !== undefined && value >= 0
     ? value
-    : DEFAULT_PAGE_OPERATION_TIMEOUT_MS;
+    : fallback;
 }
 
 export class SessionManager {
@@ -97,13 +108,21 @@ export class SessionManager {
   private readonly operationTails = new Map<Platform, Promise<void>>();
   private readonly removeProfileDirectory: (profileDirectory: string) => Promise<void>;
   private readonly pageOperationTimeoutMs: number;
+  private readonly loginOperationTimeoutMs: number;
   private readonly now: () => Date;
 
   constructor(private readonly options: SessionManagerOptions) {
     this.removeProfileDirectory = options.removeProfileDirectory ?? (async (profileDirectory) => {
       await rm(profileDirectory, { recursive: true, force: true });
     });
-    this.pageOperationTimeoutMs = pageOperationTimeoutMs(options.pageOperationTimeoutMs);
+    this.pageOperationTimeoutMs = operationTimeoutMs(
+      options.pageOperationTimeoutMs,
+      DEFAULT_PAGE_OPERATION_TIMEOUT_MS,
+    );
+    this.loginOperationTimeoutMs = operationTimeoutMs(
+      options.loginOperationTimeoutMs,
+      DEFAULT_LOGIN_OPERATION_TIMEOUT_MS,
+    );
     this.now = options.now ?? (() => new Date());
   }
 
@@ -188,7 +207,16 @@ export class SessionManager {
       context = await this.launchContext(profileDirectory);
       this.contexts.set(platform, context);
     }
-    await this.runPageOperation(() => context.openLoginPage(loginUrls[platform]));
+    try {
+      await this.runPageOperation(
+        () => context.openLoginPage(loginUrls[platform]),
+        false,
+        this.loginOperationTimeoutMs,
+      );
+    } catch (error) {
+      await this.discardContext(platform, context).catch(() => undefined);
+      throw error;
+    }
     const status: AccountStatus = "verification-required";
     await this.options.credentialStore.save({
       platform,
@@ -222,7 +250,7 @@ export class SessionManager {
         ? undefined
         : await this.runPageOperation(() => context!.detectStatus!(platform), true);
     } catch (error) {
-      if (restoredContext && context !== undefined) {
+      if (context !== undefined) {
         try {
           await this.discardContext(platform, context);
         } catch {
@@ -299,14 +327,18 @@ export class SessionManager {
       () => undefined,
     );
     try {
-      return await this.runPageOperation(() => pending, true);
+      return await this.runPageOperation(() => pending, true, this.loginOperationTimeoutMs);
     } catch (error) {
       abandoned = true;
       throw error;
     }
   }
 
-  private runPageOperation<T>(operation: () => PromiseLike<T>, preserveFailure = false): Promise<T> {
+  private runPageOperation<T>(
+    operation: () => PromiseLike<T>,
+    preserveFailure = false,
+    timeoutMs = this.pageOperationTimeoutMs,
+  ): Promise<T> {
     const pending = Promise.resolve().then(operation);
     return new Promise<T>((resolve, reject) => {
       let completed = false;
@@ -318,7 +350,7 @@ export class SessionManager {
       };
       const timeout = setTimeout(
         () => complete(() => reject(new SessionPageOperationError("page-operation-timeout"))),
-        this.pageOperationTimeoutMs,
+        timeoutMs,
       );
       void pending.then(
         (value) => complete(() => resolve(value)),

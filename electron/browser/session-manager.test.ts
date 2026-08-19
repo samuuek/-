@@ -2,7 +2,11 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { Platform } from "../../src/domain/video";
 import { CredentialStore, UnsafeCredentialValueError } from "../security/credential-store";
-import { SessionManager, type PersistentBrowserContext } from "./session-manager";
+import {
+  createPlaywrightPersistentContextLauncher,
+  SessionManager,
+  type PersistentBrowserContext,
+} from "./session-manager";
 
 function contextStub(): PersistentBrowserContext {
   return {
@@ -57,6 +61,33 @@ function metadataStoreStub() {
     }),
   };
 }
+
+describe("Playwright persistent login browser", () => {
+  it("launches the installed Microsoft Edge channel without a bundled Chromium download", async () => {
+    const page = {
+      goto: vi.fn(async () => undefined),
+      bringToFront: vi.fn(async () => undefined),
+    };
+    const rawContext = {
+      pages: vi.fn(() => [page]),
+      newPage: vi.fn(async () => page),
+      cookies: vi.fn(async () => []),
+      close: vi.fn(async () => undefined),
+    };
+    const launchPersistentContext = vi.fn(async () => rawContext);
+    const launcher = createPlaywrightPersistentContextLauncher({ launchPersistentContext } as never);
+
+    const context = await launcher(path.join("C:", "radar-data", "sessions", "douyin"), { headless: false });
+    await context.openLoginPage("https://www.douyin.com/");
+
+    expect(launchPersistentContext).toHaveBeenCalledWith(
+      path.join("C:", "radar-data", "sessions", "douyin"),
+      { headless: false, channel: "msedge" },
+    );
+    expect(page.goto).toHaveBeenCalledWith("https://www.douyin.com/", { waitUntil: "domcontentloaded" });
+    expect(page.bringToFront).toHaveBeenCalledOnce();
+  });
+});
 
 describe("SessionManager platform isolation", () => {
   it("isolates search and trending recovery pages by owner and expected route", async () => {
@@ -271,7 +302,7 @@ describe("SessionManager platform isolation", () => {
         credentialStore: metadataStoreStub(),
         launchPersistentContext: vi.fn(async () => context),
         removeProfileDirectory,
-        pageOperationTimeoutMs: 25,
+        loginOperationTimeoutMs: 25,
       });
       let loginOutcome: unknown = "pending";
       let clearSettled = false;
@@ -310,6 +341,67 @@ describe("SessionManager platform isolation", () => {
     }
   });
 
+  it("allows a normal login page more than two seconds while keeping a fixed thirty-second deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const loginGate = deferred<void>();
+      const context = contextStub();
+      vi.mocked(context.openLoginPage).mockImplementationOnce(() => loginGate.promise);
+      const manager = new SessionManager({
+        userDataDirectory: path.join("C:", "radar-data"),
+        credentialStore: metadataStoreStub(),
+        launchPersistentContext: vi.fn(async () => context),
+        pageOperationTimeoutMs: 1,
+      });
+      let outcome: unknown = "pending";
+      const opening = manager.openLogin("douyin").then(
+        (value) => { outcome = value; },
+        (error: unknown) => { outcome = error; },
+      );
+      await flushMicrotasks();
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(outcome).toBe("pending");
+      await vi.advanceTimersByTimeAsync(27_999);
+      expect(outcome).toBe("pending");
+      await vi.advanceTimersByTimeAsync(1);
+      await flushMicrotasks();
+      expect(outcome).toMatchObject({
+        name: "SessionPageOperationError", code: "page-operation-timeout",
+      });
+
+      loginGate.reject(new Error("late private navigation failure"));
+      await opening;
+      await flushMicrotasks();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("evicts a closed login browser so the next retry launches a fresh Edge context", async () => {
+    const closedContext = contextStub();
+    vi.mocked(closedContext.openLoginPage).mockRejectedValue(new Error("browser closed"));
+    const freshContext = contextStub();
+    const launchPersistentContext = vi.fn()
+      .mockResolvedValueOnce(closedContext)
+      .mockResolvedValueOnce(freshContext);
+    const manager = new SessionManager({
+      userDataDirectory: path.join("C:", "radar-data"),
+      credentialStore: metadataStoreStub(),
+      launchPersistentContext,
+    });
+
+    await expect(manager.openLogin("douyin")).rejects.toMatchObject({
+      name: "SessionPageOperationError", code: "page-operation-failed",
+    });
+    await expect(manager.openLogin("douyin")).resolves.toBe("verification-required");
+
+    expect(closedContext.close).toHaveBeenCalledOnce();
+    expect(freshContext.openLoginPage).toHaveBeenCalledWith("https://www.douyin.com/");
+    expect(launchPersistentContext).toHaveBeenCalledTimes(2);
+  });
+
   it("bounds persistent-context launch and closes a context that arrives after the deadline", async () => {
     vi.useFakeTimers();
     try {
@@ -319,7 +411,7 @@ describe("SessionManager platform isolation", () => {
         userDataDirectory: path.join("C:", "radar-data"),
         credentialStore: metadataStoreStub(),
         launchPersistentContext: vi.fn(() => launchGate.promise),
-        pageOperationTimeoutMs: 30,
+        loginOperationTimeoutMs: 30,
       });
       let outcome: unknown = "pending";
       const opening = manager.openLogin("douyin").then(
@@ -432,6 +524,34 @@ describe("SessionManager platform isolation", () => {
 
     await expect(manager.getStatus("douyin")).rejects.toThrow("browser closed");
     expect(failedContext.close).toHaveBeenCalledOnce();
+    await expect(manager.getStatus("douyin")).resolves.toBe("authenticated");
+    expect(launchPersistentContext).toHaveBeenCalledTimes(2);
+  });
+
+  it("evicts a disconnected verification context so login can reopen the saved profile", async () => {
+    const store = metadataStoreStub();
+    const disconnectedContext = {
+      ...contextStub(),
+      detectStatus: vi.fn(async () => { throw new Error("browser closed"); }),
+    };
+    const recoveredContext = {
+      ...contextStub(),
+      detectStatus: vi.fn(async () => "authenticated" as const),
+    };
+    const launchPersistentContext = vi.fn()
+      .mockResolvedValueOnce(disconnectedContext)
+      .mockResolvedValueOnce(recoveredContext);
+    const manager = new SessionManager({
+      userDataDirectory: path.join("C:", "radar-data"),
+      credentialStore: store,
+      launchPersistentContext,
+    });
+
+    await manager.openLogin("douyin");
+    await expect(manager.getStatus("douyin")).rejects.toThrow("browser closed");
+    expect(disconnectedContext.close).toHaveBeenCalledOnce();
+
+    await expect(manager.openLogin("douyin")).resolves.toBe("verification-required");
     await expect(manager.getStatus("douyin")).resolves.toBe("authenticated");
     expect(launchPersistentContext).toHaveBeenCalledTimes(2);
   });

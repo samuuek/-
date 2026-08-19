@@ -56,6 +56,48 @@ describe("parseXiaohongshuSearchCard", () => {
     });
   });
 
+  it("parses the current official search-card classes without inventing unavailable metrics", () => {
+    const parsed = new DOMParser().parseFromString(`
+      <section class="note-item" data-note-id="6a080fda000000003502d325">
+        <a href="/explore/6a080fda000000003502d325"></a>
+        <a class="cover mask ld" href="/search_result/6a080fda000000003502d325">
+          <span class="play-icon"></span>
+        </a>
+        <div class="footer">
+          <a class="title" href="/search_result/6a080fda000000003502d325">
+            <span>40分钟学会 Codex！零基础终极教程</span>
+          </a>
+          <div class="card-bottom-wrapper">
+            <a class="author" href="/user/profile/63b622ab00000000260066bd">
+              <div class="name-time-wrapper">
+                <div class="name">秋芝</div>
+                <div class="time">05-16</div>
+              </div>
+            </a>
+            <span class="like-wrapper"><span class="count">1.7万</span></span>
+          </div>
+        </div>
+      </section>
+    `, "text/html");
+    const card = parsed.querySelector("section.note-item")!;
+    const playIcon = card.querySelector(".play-icon")!;
+    Object.defineProperty(playIcon, "checkVisibility", { value: () => true, configurable: true });
+
+    expect(parseXiaohongshuSearchCard(card, { now: capturedAt })).toMatchObject({
+      platform: "xiaohongshu",
+      platformVideoId: "6a080fda000000003502d325",
+      canonicalUrl: "https://www.xiaohongshu.com/explore/6a080fda000000003502d325",
+      authorPlatformId: "63b622ab00000000260066bd",
+      authorName: "秋芝",
+      title: "40分钟学会 Codex！零基础终极教程",
+      contentType: "video",
+      followers: null,
+      likes: 17_000,
+      comments: null,
+      collections: null,
+    });
+  });
+
   it("keeps absent and lower-bound metrics null instead of inventing exact values", () => {
     const [, imageCard, evidenceCard] = fixtureCards();
 

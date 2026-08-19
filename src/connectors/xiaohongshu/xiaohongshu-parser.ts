@@ -180,6 +180,7 @@ export function snapshotXiaohongshuSearchCard(element: Element): XiaohongshuCard
   const href = (selector: string) => element.querySelector<HTMLAnchorElement>(selector)?.getAttribute("href") ?? null;
   const videoEvidence = [...element.querySelectorAll([
     "video",
+    ".play-icon",
     '[data-field="video"]',
     '[data-field="play-marker"]',
     '[data-testid*="play"]',
@@ -239,13 +240,13 @@ export function snapshotXiaohongshuSearchCard(element: Element): XiaohongshuCard
   return {
     noteHref: href('[data-field="note-link"]') ?? href('a[href*="/explore/"]'),
     authorHref: href('[data-field="author"]') ?? href('a[href*="/user/profile/"]'),
-    authorName: text('[data-field="author"]'),
-    title: text('[data-field="title"]'),
+    authorName: text('[data-field="author"]') ?? text(".author .name"),
+    title: text('[data-field="title"]') ?? text("a.title") ?? text(".title"),
     body: text('[data-field="body"]'),
     hashtags: [...element.querySelectorAll('[data-field="hashtag"]')].map((node) => node.textContent ?? ""),
-    publishedText: text('[data-field="published"]'),
+    publishedText: text('[data-field="published"]') ?? text(".author .time"),
     followersText: text('[data-field="followers"]'),
-    likesText: text('[data-field="likes"]'),
+    likesText: text('[data-field="likes"]') ?? text(".like-wrapper .count"),
     commentsText: text('[data-field="comments"]'),
     collectionsText: text('[data-field="collections"]'),
     contentTypeMarker: element.getAttribute("data-content-type") ?? text('[data-field="content-type"]'),
