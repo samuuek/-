@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "electron/main.ts",
+    "electron/preload.ts"
+  ],
+  "exclude": [
+    "**/*.test.*",
+    "**/*.spec.*",
+    "e2e",
+    "tests",
+    "**/fixtures/**"
+  ]
+}

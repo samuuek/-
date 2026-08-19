@@ -1,0 +1,52 @@
+appId: com.video-inspiration.radar
+productName: 视频灵感雷达
+copyright: Copyright © 2026
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - "!dist/e2e/**/*"
+  - "!dist/**/*.test.js"
+  - "!dist/**/*.spec.js"
+  - "!dist/**/fixtures/**/*"
+  - "!dist/**/*.map"
+  - "!dist/**/mock-*"
+  - "!dist/**/.env*"
+  - "!dist/electron/cloud/mock-cloud-account-service.js"
+  - "!dist/electron/main.js"
+  - "!dist/electron/runtime-mode.js"
+  - "!node_modules/**/*.map"
+  - "!node_modules/**/*.md"
+  - "!node_modules/scheduler/**/*mock*"
+  - "!node_modules/**/{test,tests,__tests__,spec,specs,fixture,fixtures}/**/*"
+  - "!node_modules/**/*.{test,spec}.*"
+  - package.json
+extraMetadata:
+  main: dist/electron/main-production.js
+asar: true
+npmRebuild: false
+electronDist: node_modules/electron/dist
+asarUnpack:
+  - node_modules/better-sqlite3/**/*
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  executableName: 视频灵感雷达
+  artifactName: ${productName}-${version}-${arch}-setup.${ext}
+  requestedExecutionLevel: asInvoker
+  forceCodeSigning: false
+  signAndEditExecutable: true
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: false
+  deleteAppDataOnUninstall: false
+  include: build/installer.nsh
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 视频灵感雷达
+  uninstallDisplayName: 视频灵感雷达

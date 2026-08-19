@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "apiBaseUrl": "https://video-inspiration-radar-cloud-765180987zgb-3076s-projects.vercel.app",
+  "issuer": "https://destined-oarfish-3935.clerk.accounts.dev",
+  "authorizationEndpoint": "https://destined-oarfish-3935.clerk.accounts.dev/oauth/authorize",
+  "tokenEndpoint": "https://destined-oarfish-3935.clerk.accounts.dev/oauth/token",
+  "clientId": "yvAmrvQzxRLgj0ai",
+  "redirectUri": "video-inspiration-radar://oauth/callback"
+}
