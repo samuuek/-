@@ -2,6 +2,8 @@
 
 将下面整段复制到另一个 Codex/ChatGPT 账号，并同时上传或让它读取本项目目录中的交接文件。
 
+同一台 Windows 电脑上可直接让新账号读取：`D:\AI热点搜索项目\交接资料\START-HERE-NEW-ACCOUNT.md`。
+
 ```text
 请继续维护我的 Windows 桌面项目“视频灵感雷达”。
 

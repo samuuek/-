@@ -42,6 +42,9 @@ SHA-256：
 - Git worktree 的绝对指针已更新；在新路径执行 `git status` 正常且工作树干净。
 - 桌面快捷方式仍为 `C:\Users\76518\Desktop\视频灵感雷达.lnk`，目标已更新为 D 盘 v4 正式程序。
 - 原桌面源码目录与原 Documents 项目目录已清空并移除；迁移过程对正式 EXE、真实 Excel 和源码关键文件进行了 SHA-256 一致性校验。
+- `应用程序` 只保留当前 `正式版-2026-08-19-平台搜索修复-v4`；历史应用副本、旧安装包和迁移碎片均已移入回收站。
+- 另一个 Codex/ChatGPT 账号在同一台 Windows 电脑上继续时，先读取 `D:\AI热点搜索项目\交接资料\START-HERE-NEW-ACCOUNT.md`，再读取本文件和 `COMMUNICATION-TRANSCRIPT.md`。
+- 平台浏览器会话、云令牌和 SQLite 使用当前 Windows 用户的私有 `AppData`。更换 Codex/ChatGPT 账号不影响它们；更换 Windows 用户则必须重新扫码，且不能复制令牌规避这一安全边界。
 
 ## 3. 已完成能力
 
