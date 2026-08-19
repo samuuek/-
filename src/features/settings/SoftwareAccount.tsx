@@ -18,6 +18,8 @@ function profileInitials(displayName: string): string {
 
 function unavailableStatusText(error: string | null): string {
   if (error === "Cloud service is unavailable") return "云端账号接口暂时不可用";
+  if (error === "Cloud token service is unavailable") return "登录令牌服务暂时不可用";
+  if (error === "Cloud profile service is unavailable") return "账号资料服务暂时不可用";
   if (error === "Cloud sign-in could not be completed") return "登录流程未能完成";
   return "软件账号服务暂时不可用";
 }

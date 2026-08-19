@@ -193,8 +193,9 @@ describe("CloudAccountService login", () => {
   });
 
   it.each([
-    ["exchange", { exchangeCode: async () => { throw new CloudHttpClientError("unavailable"); } }, "Cloud service is unavailable"],
-    ["profile", { getProfile: async () => { throw new CloudHttpClientError("invalid-response"); } }, "Cloud sign-in could not be completed"],
+    ["exchange", { exchangeCode: async () => { throw new CloudHttpClientError("unavailable"); } }, "Cloud token service is unavailable"],
+    ["profile unavailable", { getProfile: async () => { throw new CloudHttpClientError("unavailable"); } }, "Cloud profile service is unavailable"],
+    ["profile invalid", { getProfile: async () => { throw new CloudHttpClientError("invalid-response"); } }, "Cloud sign-in could not be completed"],
   ] as const)("sanitizes a %s failure and does not retain credentials", async (_name, override, expectedError) => {
     const { service, opened, store } = await harness({ http: httpClient(override) });
 

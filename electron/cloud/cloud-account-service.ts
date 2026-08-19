@@ -50,6 +50,8 @@ const SHUTDOWN_ERROR = "Cloud account service is shut down";
 const SIGN_IN_ERROR = "Cloud sign-in could not be completed";
 const SIGN_IN_UNAVAILABLE = "Cloud sign-in is unavailable";
 const SERVICE_UNAVAILABLE = "Cloud service is unavailable";
+const TOKEN_SERVICE_UNAVAILABLE = "Cloud token service is unavailable";
+const PROFILE_SERVICE_UNAVAILABLE = "Cloud profile service is unavailable";
 const AUTHORIZATION_EXPIRED = "Cloud authorization expired";
 
 function immutableSnapshot(snapshot: CloudAccountSnapshot): CloudAccountSnapshot {
@@ -186,11 +188,23 @@ export class CloudAccountService {
       }
       this.#transaction = null;
 
+      let tokens: OAuthTokens;
       try {
-        const tokens = await this.#httpClient.exchangeCode({ code, verifier: transaction.verifier, signal });
+        tokens = await this.#httpClient.exchangeCode({ code, verifier: transaction.verifier, signal });
         this.#ensureOperationActive(signal);
-        const account = await this.#httpClient.getProfile({ accessToken: tokens.accessToken, signal });
+      } catch (error) {
+        return this.#loginFailure(error, TOKEN_SERVICE_UNAVAILABLE);
+      }
+
+      let account: CloudAccountProfile;
+      try {
+        account = await this.#httpClient.getProfile({ accessToken: tokens.accessToken, signal });
         this.#ensureOperationActive(signal);
+      } catch (error) {
+        return this.#loginFailure(error, PROFILE_SERVICE_UNAVAILABLE);
+      }
+
+      try {
         await this.#persist(tokens.refreshToken, account, signal);
         this.#ensureOperationActive(signal);
         this.#accessToken = tokens.accessToken;
@@ -302,7 +316,10 @@ export class CloudAccountService {
     }
   }
 
-  async #loginFailure(error: unknown): Promise<CloudAccountSnapshot> {
+  async #loginFailure(
+    error: unknown,
+    networkFailureMessage = SERVICE_UNAVAILABLE,
+  ): Promise<CloudAccountSnapshot> {
     if (this.#shutdownRequested) {
       this.#clearMemory();
       return this.snapshot();
@@ -319,7 +336,7 @@ export class CloudAccountService {
     return this.#publish(
       "unavailable",
       this.#state.profile,
-      isNetworkFailure(error) ? SERVICE_UNAVAILABLE : SIGN_IN_ERROR,
+      isNetworkFailure(error) ? networkFailureMessage : SIGN_IN_ERROR,
     );
   }
 
