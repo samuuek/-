@@ -1,4 +1,5 @@
 import type { HashedUserId } from "./identity.js";
+import type { Favorite } from "../../../shared/domain.js";
 
 export type AccessRequestState = "pending";
 
@@ -37,6 +38,10 @@ export type SearchEventRecord = {
   createdAt: string;
 };
 
+export type FavoriteRecord = Favorite & {
+  userId: HashedUserId;
+};
+
 export interface AllowedUserRepository {
   has(userId: HashedUserId): Promise<boolean>;
 }
@@ -48,6 +53,7 @@ export interface AccessRequestRepository {
 
 export interface SearchEventRepository {
   save(input: SearchEventRecord): Promise<SearchEventRecord>;
+  clearByUserId(userId: HashedUserId): Promise<void>;
 }
 
 export interface SearchRateLimitRepository {
@@ -59,4 +65,20 @@ export interface SearchRateLimitRepository {
     durationMs: number;
     dataMode: "fixture";
   }): Promise<FinishedSearchReservation>;
+}
+
+export interface FavoritesRepository {
+  findByUserIdAndVideo(input: {
+    userId: HashedUserId;
+    platform: Favorite["platform"];
+    contentId: Favorite["contentId"];
+  }): Promise<FavoriteRecord | null>;
+  save(input: FavoriteRecord): Promise<FavoriteRecord>;
+  listByUserId(userId: HashedUserId): Promise<FavoriteRecord[]>;
+  removeByUserIdAndVideo(input: {
+    userId: HashedUserId;
+    platform: Favorite["platform"];
+    contentId: Favorite["contentId"];
+  }): Promise<void>;
+  clearByUserId(userId: HashedUserId): Promise<void>;
 }

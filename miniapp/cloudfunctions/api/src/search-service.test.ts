@@ -235,6 +235,9 @@ describe("SearchService.search", () => {
       async save() {
         saveAttempts += 1;
         throw new Error("audit store unavailable");
+      },
+      async clearByUserId() {
+        throw new Error("clearByUserId should not be called during search");
       }
     };
     const service = new SearchService({

@@ -2,6 +2,8 @@ import type {
   AccessRequestRecord,
   AccessRequestRepository,
   AllowedUserRepository,
+  FavoriteRecord,
+  FavoritesRepository,
   FinishedSearchReservation,
   SearchEventRecord,
   SearchEventRepository,
@@ -77,8 +79,54 @@ export class InMemorySearchEventRepository implements SearchEventRepository {
     return input;
   }
 
+  async clearByUserId(userId: HashedUserId) {
+    const remainingEvents = this.events.filter((event) => event.userId !== userId);
+    this.events.splice(0, this.events.length, ...remainingEvents);
+  }
+
   list() {
     return [...this.events];
+  }
+}
+
+export class InMemoryFavoritesRepository implements FavoritesRepository {
+  private readonly favorites = new Map<string, FavoriteRecord>();
+
+  async findByUserIdAndVideo(input: {
+    userId: HashedUserId;
+    platform: FavoriteRecord["platform"];
+    contentId: FavoriteRecord["contentId"];
+  }) {
+    return this.favorites.get(createFavoriteKey(input)) ?? null;
+  }
+
+  async save(input: FavoriteRecord) {
+    this.favorites.set(createFavoriteKey(input), input);
+    return input;
+  }
+
+  async listByUserId(userId: HashedUserId) {
+    return [...this.favorites.values()].filter((favorite) => favorite.userId === userId);
+  }
+
+  async removeByUserIdAndVideo(input: {
+    userId: HashedUserId;
+    platform: FavoriteRecord["platform"];
+    contentId: FavoriteRecord["contentId"];
+  }) {
+    this.favorites.delete(createFavoriteKey(input));
+  }
+
+  async clearByUserId(userId: HashedUserId) {
+    for (const [key, favorite] of this.favorites.entries()) {
+      if (favorite.userId === userId) {
+        this.favorites.delete(key);
+      }
+    }
+  }
+
+  list() {
+    return [...this.favorites.values()];
   }
 }
 
@@ -152,4 +200,12 @@ export class InMemorySearchRateLimitRepository implements SearchRateLimitReposit
   listReservations() {
     return this.reservations.map((reservation) => ({ ...reservation }));
   }
+}
+
+function createFavoriteKey(input: {
+  userId: HashedUserId;
+  platform: FavoriteRecord["platform"];
+  contentId: FavoriteRecord["contentId"];
+}) {
+  return `${input.userId}|${input.platform}|${input.contentId}`;
 }
