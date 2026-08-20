@@ -1,0 +1,14 @@
+.favorites-page { min-height: 100vh; padding: 28rpx; background: #f6efe6; box-sizing: border-box; }
+.fixture-banner, .error-panel, .empty-state { margin-bottom: 22rpx; padding: 20rpx; border-radius: 14rpx; font-size: 26rpx; }
+.fixture-banner { color: #7d4a14; background: #fff1d8; }
+.error-panel { color: #9d2b20; background: #ffe9e5; }
+.favorites-list { display: flex; flex-direction: column; gap: 20rpx; }
+.favorite-card { display: flex; gap: 18rpx; align-items: center; padding: 20rpx; border-radius: 18rpx; background: #fff; }
+.cover { width: 132rpx; height: 132rpx; flex: none; border-radius: 12rpx; background: #ede4da; }
+.content { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 10rpx; }
+.title { overflow: hidden; color: #221810; font-size: 30rpx; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.author, .fixture-note { color: #766e66; font-size: 24rpx; }
+.fixture-note { color: #8b5a2b; }
+.remove-button { flex: none; margin: 0; color: #9d2b20; background: #fff2ef; font-size: 24rpx; }
+.load-more { width: 280rpx; margin: 28rpx auto; font-size: 28rpx; }
+.empty-state { color: #766e66; text-align: center; background: #fffaf4; }

@@ -1,0 +1,19 @@
+<view class="favorites-page">
+  <view class="fixture-banner">测试数据模式：收藏会同步到你的体验账号</view>
+  <view wx:if="{{errorCode}}" class="error-panel">服务暂时不可用，请稍后重试。</view>
+
+  <view wx:if="{{items.length}}" class="favorites-list">
+    <view wx:for="{{items}}" wx:key="id" class="favorite-card">
+      <image class="cover" src="{{item.coverUrl}}" mode="aspectFill" />
+      <view class="content">
+        <text class="title">{{item.title}}</text>
+        <text class="author">{{item.authorName}}</text>
+        <text class="fixture-note">测试数据无官方链接</text>
+      </view>
+      <button class="remove-button" size="mini" data-favorite-id="{{item.id}}" bindtap="onRemoveTap">移除</button>
+    </view>
+  </view>
+
+  <view wx:if="{{!isLoading && items.length === 0}}" class="empty-state">还没有收藏内容</view>
+  <button wx:if="{{hasMore}}" class="load-more" loading="{{isLoadingNextPage}}" disabled="{{isLoadingNextPage}}" bindtap="onLoadNextPageTap">继续加载</button>
+</view>

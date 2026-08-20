@@ -1,0 +1,13 @@
+.settings-page { min-height: 100vh; padding: 28rpx; background: #f6efe6; box-sizing: border-box; }
+.section { display: flex; flex-direction: column; gap: 16rpx; margin-bottom: 34rpx; }
+.section-title { color: #221810; font-size: 31rpx; font-weight: 700; }
+.mode-card, .privacy-card { display: flex; flex-direction: column; gap: 14rpx; padding: 24rpx; border-radius: 18rpx; background: #fff; color: #5d534a; font-size: 27rpx; }
+.mode-title { color: #7d4a14; font-size: 32rpx; font-weight: 700; }
+.mode-copy { line-height: 1.6; }
+.notice, .error-panel { margin-bottom: 24rpx; padding: 20rpx; border-radius: 14rpx; font-size: 26rpx; }
+.notice { color: #356842; background: #e8f6e7; }
+.error-panel { color: #9d2b20; background: #ffe9e5; }
+.destructive-section { margin-top: 18rpx; }
+.secondary-button, .danger-button { width: 100%; margin: 0; font-size: 29rpx; }
+.secondary-button { color: #5d534a; background: #fff; }
+.danger-button { color: #fff; background: #b9382d; }

@@ -1,5 +1,5 @@
 {
-  "pages": ["pages/access/access", "pages/search/search"],
+  "pages": ["pages/access/access", "pages/search/search", "pages/favorites/favorites", "pages/settings/settings"],
   "window": {
     "navigationBarTitleText": "视频灵感雷达",
     "navigationBarBackgroundColor": "#f6efe6",
@@ -7,5 +7,15 @@
     "backgroundColor": "#f6efe6",
     "backgroundTextStyle": "light"
   },
-  "style": "v2"
+  "style": "v2",
+  "tabBar": {
+    "color": "#766e66",
+    "selectedColor": "#7d4a14",
+    "backgroundColor": "#fffaf4",
+    "list": [
+      { "pagePath": "pages/search/search", "text": "搜索" },
+      { "pagePath": "pages/favorites/favorites", "text": "收藏" },
+      { "pagePath": "pages/settings/settings", "text": "设置" }
+    ]
+  }
 }

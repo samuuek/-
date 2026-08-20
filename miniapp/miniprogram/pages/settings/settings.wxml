@@ -1,0 +1,27 @@
+<view class="settings-page">
+  <view class="section">
+    <text class="section-title">数据模式</text>
+    <view class="mode-card">
+      <text class="mode-title">{{modeLabel}}</text>
+      <text class="mode-copy">当前展示为版本化测试内容，不代表平台实时结果。</text>
+    </view>
+  </view>
+
+  <view class="section">
+    <text class="section-title">数据保留与隐私</text>
+    <view class="privacy-card">
+      <text>{{searchRetention}}</text>
+      <text>{{securityLogRetention}}</text>
+      <text>{{favoritesRetention}}</text>
+    </view>
+  </view>
+
+  <view wx:if="{{notice}}" class="notice">{{notice}}</view>
+  <view wx:if="{{errorCode}}" class="error-panel">服务暂时不可用，请稍后重试。</view>
+
+  <view class="section destructive-section">
+    <text class="section-title">清理我的数据</text>
+    <button class="secondary-button" disabled="{{isClearing}}" bindtap="onClearSearchesTap">清空搜索记录</button>
+    <button class="danger-button" disabled="{{isClearing}}" bindtap="onClearFavoritesTap">清空全部收藏</button>
+  </view>
+</view>
