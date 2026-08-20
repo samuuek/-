@@ -11,6 +11,6 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
-    exclude: [...configDefaults.exclude, "dist/**", "e2e/**"]
+    exclude: [...configDefaults.exclude, "dist/**", "e2e/**", "scripts/verify-miniapp-release.test.mjs"]
   }
 });

@@ -1,0 +1,43 @@
+# 微信小程序体验版验证记录
+
+日期：2026-08-20
+范围：视频灵感雷达内部体验版（测试数据模式）
+
+## 自动验证
+
+| 项目 | 状态 | 证据 / 说明 |
+| --- | --- | --- |
+| 小程序单元测试 | PASS（本次开发机） | 运行 `npm run test:miniapp`；发布前须在提交版本重新运行。 |
+| 上传工件安全扫描 | PASS（本次开发机） | 运行 `npm run verify:miniapp`；会先重新构建 `cloudfunctions/api/index.js`，再对可部署客户端与云函数工件执行失败关闭扫描。 |
+| 微信开发者工具发现 | PASS（只读） | 发现本机命令行入口 `C:\Program Files (x86)\Tencent\微信web开发者工具\cli.bat`；未启动、未登录、未上传，因为这些步骤需要账号主体授权。 |
+| 测试数据模式 | PASS（代码级） | 服务端只接受 `fixture`，`service_config/runtime` 缺失或异常时失败关闭。 |
+| 桌面应用隔离 | PASS（代码级） | 小程序只调用云函数 `api`，不读取 Electron、SQLite、桌面登录态或本地文件。 |
+| 抖音真实搜索 | NEEDS_DOUYIN_APPROVAL | 未获官方 `video.search` 权限；不得启用。 |
+
+## 官方部署检查表
+
+| 项目 | 状态 | 账号主体本人需执行的最小动作 |
+| --- | --- | --- |
+| 真实 AppID | NEEDS_USER_ACTION | 在微信开发者工具的私有项目设置中选择真实 AppID；不得提交到仓库。 |
+| 云开发环境 | NEEDS_USER_ACTION | 在官方控制台创建或选择环境，并在本地开发者工具中绑定。 |
+| 云函数 `api` | NEEDS_USER_ACTION | 运行构建后，在开发者工具部署 `cloudfunctions/api`，默认入口为 `index.main`。 |
+| 服务端 pepper | NEEDS_USER_ACTION | 仅在 CloudBase 服务端安全配置中设置 `WECHAT_USER_PEPPER` 和 `SEARCH_KEYWORD_PEPPER`。 |
+| 集合与索引 | NEEDS_USER_ACTION | 按 `miniapp/README.md` 创建 7 个集合，配置 favorites/allowlist 唯一键和 `search_events`、`security_logs` 的 30 天 TTL（`2592000` 秒）。 |
+| `service_config/runtime` | NEEDS_USER_ACTION | 写入准确 fixture 配置：`{"dataMode":"fixture","apiVersion":"v1","searchEnabled":true}`。 |
+| 体验成员 | NEEDS_USER_ACTION | 在微信公众平台将测试微信号加入体验成员，上传体验版。 |
+| 白名单管理员 | NEEDS_USER_ACTION | 由管理员在官方 CloudBase 控制台创建批准记录；access request 本身不能授予权限。 |
+| 白名单测试用户 | NEEDS_USER_ACTION | 让测试账号先打开一次应用生成请求码，管理员核验后再加白名单。 |
+
+## 手机离线验收
+
+| 场景 | 状态 | 通过条件 |
+| --- | --- | --- |
+| 开发电脑关闭后打开体验版 | NEEDS_USER_ACTION | 不启动桌面应用或本地服务，手机仍能访问 CloudBase。 |
+| 白名单拦截 | NEEDS_USER_ACTION | 非白名单账号不能搜索、读取或枚举收藏。 |
+| 测试数据搜索 | NEEDS_USER_ACTION | 结果明确标“测试数据”，每页 10 条；无官方内容链接。 |
+| 收藏同步 | NEEDS_USER_ACTION | 同一微信账号换另一台手机可看到收藏；删除后同步消失。 |
+| 网络中断恢复 | NEEDS_USER_ACTION | 不产生虚假收藏或重复收藏。 |
+
+## 真实抖音接口验收
+
+所有项目目前均为 `NEEDS_DOUYIN_APPROVAL`。在官方 `video.search` 权限批准、主体/额度/字段范围确认、官方跳转与品牌规范通过后，才可创建新的受审查变更。该体验版不得通过配置、隐藏入口或网页抓取提前启用真实搜索。

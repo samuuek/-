@@ -1,28 +1,69 @@
 # Video Inspiration Radar mini program
 
-The cloud function is fixture-only. It has no official-platform, live-network, or scraping search mode.
+This is an internal WeChat experience build. It runs independently of the Windows desktop application and uses only the WeChat Cloud Development API function named `api`. The first release is permanently fixture-only: it does not contain browser automation, scraping, QR login, platform credentials, downloads, exports, or real Douyin search.
 
-## Deploy the API cloud function
+## Automated checks
 
-1. Set `WECHAT_USER_PEPPER` and `SEARCH_KEYWORD_PEPPER` in the cloud-function environment. Both are required; a missing value rejects requests.
-2. From `miniapp`, run `npm run build`; it creates deployable CommonJS `cloudfunctions/api/index.js` with all shared and service code bundled. Deploy this artifact as the default `index.main` handler.
-3. In `miniapp/cloudfunctions/api`, install the lockfile dependencies for the external `wx-server-sdk` runtime dependency, then deploy the generated bundle.
-4. Set the real AppID and CloudBase environment in WeChat Developer Tools. Those environment-specific values remain a deployer's action and are intentionally not committed.
+From the repository root:
 
-## CloudBase collections and indexes
+```powershell
+npm run test:miniapp
+npm run verify:miniapp
+```
 
-Create these collections. All user values below are SHA-256/HMAC hashes; never store platform caller identities.
+`test:miniapp` runs the mini-program tests and the release-verifier tests. `verify:miniapp` rebuilds the uploadable cloud artifact and scans the actual deployable client and cloud-function files. It fails closed for secrets, raw identity use outside the one CloudBase identity boundary, browser automation/scraping dependencies, non-HTTPS links, source maps, `.env` files, client-side database access, client owner identifiers, unapproved live-mode switches, and test fixtures in the client bundle.
 
-| Collection | Document key / index | Retention |
+## CloudBase setup — NEEDS_USER_ACTION
+
+The mini-program owner must complete the following in the official WeChat Developer Tools and Cloud Development console. Do not put an AppID, environment ID, pepper, access token, or platform secret in this repository or in chat.
+
+1. In WeChat Developer Tools, import `miniapp/project.config.json`, select the owner's real AppID through private local project settings, and create or select one Cloud Development environment. The committed project keeps only `touristappid`.
+2. From `miniapp`, run `npm run build`. Deploy `miniapp/cloudfunctions/api/index.js` as the single cloud function named `api`, using the default `index.main` entry point. Install the nested cloud-function lockfile dependencies so `wx-server-sdk` is available in the cloud runtime.
+3. In the CloudBase server-side secret configuration, set `WECHAT_USER_PEPPER` and `SEARCH_KEYWORD_PEPPER`. These are server-only values. The API fails closed when either is absent; never copy their values to the client, database records, source files, screenshots, or logs.
+4. Create the collections and indexes below before testing. Cloud database permissions must not grant the client direct collection reads or writes; only the `api` cloud function accesses these collections.
+
+### Collections, indexes, and retention
+
+All `userId` values below are irreversible HMAC/SHA-256-derived identifiers. Do not store raw WeChat OpenIDs.
+
+| Collection | Required document key / index | Retention and purpose |
 | --- | --- | --- |
-| `allowed_users` | document ID = `userId`; `userId` unique | retained until approval is removed |
-| `access_requests` | document ID = `userId`; unique | retained for review; records are pending-only |
-| `favorites` | document ID = SHA-256(`userId|platform|contentId`); unique; index `userId` | retained until the user clears favorites |
-| `search_events` | index `userId`; BSON Date `createdAt`; TTL index `expireAfterSeconds: 2592000` | 30 days |
-| `search_rate_states` | document ID = `userId`; unique | retained for rate-limit enforcement; privacy clearing does **not** remove it |
-| `service_config` | document ID = `runtime`; exact fixture-only runtime config | retained until explicitly changed |
-| `security_logs` | BSON Date `createdAt`; TTL index `expireAfterSeconds: 2592000` | 30 days |
+| `allowed_users` | document ID = `userId`; unique | remains until the administrator removes approval |
+| `access_requests` | document ID = `userId`; unique | pending-only request records for administrator review |
+| `favorites` | document ID = SHA-256(`userId|platform|contentId`); unique; index `userId` | remains until the user clears favorites |
+| `search_events` | index `userId`; TTL index on BSON Date `createdAt`, `expireAfterSeconds: 2592000` | 30 days |
+| `search_rate_states` | document ID = `userId`; unique | retained for rate limiting; privacy clearing does not remove it |
+| `service_config` | document ID = `runtime` | fixture-only server configuration |
+| `security_logs` | TTL index on BSON Date `createdAt`, `expireAfterSeconds: 2592000` | 30 days |
 
-Runtime document-key queries are correct without the optional query indexes, but configure the listed indexes before production traffic.
+Before uploading, seed `service_config/runtime` exactly as:
 
-Seed `service_config/runtime` exactly as `{"dataMode":"fixture","apiVersion":"v1","searchEnabled":true}`. A missing or malformed configuration fails every valid operation closed; setting `searchEnabled` to `false` disables searches while account status remains fixture-only.
+```json
+{"dataMode":"fixture","apiVersion":"v1","searchEnabled":true}
+```
+
+The API re-reads and validates this document for every request. A missing or malformed document fails closed. Set `searchEnabled` to `false` to temporarily stop searches while retaining fixture-only account status.
+
+### Allowlist and access requests — NEEDS_USER_ACTION
+
+1. Add the administrator's approved hashed user record to `allowed_users` only through the official CloudBase console or a separately reviewed administrator process.
+2. A non-allowlisted person opens the experience build once to create a pending access request and sees only its short request code.
+3. The administrator checks that code in the official CloudBase console, verifies the intended person out of band, then adds the matching hashed identity to `allowed_users`.
+4. Never change an `access_requests` record to `approved`; it is not an authorization source. Removing a record from `allowed_users` revokes access on the next API request.
+
+## Rollback
+
+To roll back safely, retain the fixture configuration above, set `searchEnabled` to `false` if traffic must pause, deploy the last verified `api` bundle, and use the official console to remove any unintended allowlist record. Do not introduce a webpage, scraper, desktop relay, or automatic fallback. The release verifier will reject a committed active `douyin-official` mode unless a future reviewed change records official approval.
+
+## Experience build and phone acceptance — NEEDS_USER_ACTION
+
+The following cannot be performed from this repository because they require the mini-program account owner and an actual WeChat test account:
+
+1. In WeChat Developer Tools, upload an experience build and add the tester as an experience member in the official console.
+2. On a phone, open the experience build after the development computer and desktop application are closed. Verify: allowlisted access, fixture search, favorite, relaunch, and favorite restoration on another phone for the same WeChat user.
+3. Verify a non-allowlisted test account cannot search or read favorites.
+4. Record the result in `docs/verification/wechat-mini-program.md`; do not mark these checks complete until they are observed on the phone.
+
+## Douyin official search — NEEDS_DOUYIN_APPROVAL
+
+Real Douyin search is not shipped. The owner must separately register the official application, submit the real use case, receive the `video.search` permission, and complete a new reviewed adapter/configuration change. Until then every result is labelled as test data and does not expose an official-content link.
