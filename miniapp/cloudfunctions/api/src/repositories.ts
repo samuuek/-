@@ -1,4 +1,4 @@
-export type AccessRequestState = "pending" | "approved";
+export type AccessRequestState = "pending";
 
 export type AccessRequestRecord = {
   userId: string;

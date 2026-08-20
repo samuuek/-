@@ -69,4 +69,29 @@ describe("AccountService.getStatus", () => {
     expect(accessRequests.list()).toHaveLength(1);
     expect(accessRequests.list()[0]?.userId).not.toBe("openid-a");
   });
+
+  it("does not expose approved status from a polluted request record when the user is not allowlisted", async () => {
+    const allowedUsers = new InMemoryAllowedUserRepository();
+    const accessRequests = new InMemoryAccessRequestRepository();
+    const pepper = "server-pepper";
+    const service = new AccountService({
+      allowedUsers,
+      accessRequests,
+      pepper
+    });
+
+    await accessRequests.seed({
+      userId: hashWechatUser("openid-polluted", pepper),
+      requestCode: "POLLUTED1234",
+      state: "approved"
+    });
+
+    await expect(service.getStatus("openid-polluted")).resolves.toMatchObject({
+      authenticated: true,
+      allowed: false,
+      requestState: "pending",
+      requestCode: "POLLUTED1234",
+      dataMode: "fixture"
+    });
+  });
 });

@@ -4,6 +4,12 @@ import type {
   AllowedUserRepository
 } from "../cloudfunctions/api/src/repositories.js";
 
+type RawAccessRequestRecord = {
+  userId: string;
+  requestCode: string;
+  state: "pending" | "approved";
+};
+
 export class InMemoryAllowedUserRepository implements AllowedUserRepository {
   private readonly allowedUsers = new Set<string>();
 
@@ -35,5 +41,9 @@ export class InMemoryAccessRequestRepository implements AccessRequestRepository 
 
   list() {
     return [...this.requests.values()];
+  }
+
+  async seed(input: RawAccessRequestRecord) {
+    this.requests.set(input.userId, input as AccessRequestRecord);
   }
 }

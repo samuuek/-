@@ -44,7 +44,7 @@ export class AccountService {
     return {
       authenticated: true,
       allowed: false,
-      requestState: request.state,
+      requestState: "pending",
       requestCode: request.requestCode,
       dataMode: "fixture"
     };
