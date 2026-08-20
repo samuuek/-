@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
-import { createRequire } from "node:module";
 
 import { createCloudFunctionMain } from "./index.js";
 import { SafeLogger } from "./src/safe-logger.js";
@@ -66,9 +65,7 @@ describe("cloud function entry", () => {
     ], { cwd: miniappRoot, stdio: "pipe" });
 
     expect(existsSync(artifact)).toBe(true);
-    const compiled = createRequire(resolve(miniappRoot, "package.json"))(artifact) as { main?: (event: unknown, context: unknown) => Promise<unknown> };
-    expect(typeof compiled.main).toBe("function");
-    await expect(compiled.main!({ operation: "unknown", payload: {} }, {})).resolves.toMatchObject({ ok: false });
+    runCompiledArtifact(artifact, miniappRoot);
   });
 
   it("has the subpackage build emit the same clean-checkout root handler artifact", async () => {
@@ -83,7 +80,18 @@ describe("cloud function entry", () => {
     }
 
     expect(existsSync(artifact)).toBe(true);
-    const compiled = createRequire(resolve(packageRoot, "package.json"))(artifact) as { main?: (event: unknown, context: unknown) => Promise<unknown> };
-    await expect(compiled.main!({ operation: "unknown", payload: {} }, {})).resolves.toMatchObject({ ok: false });
+    runCompiledArtifact(artifact, packageRoot);
   });
 });
+
+function runCompiledArtifact(artifact: string, cwd: string) {
+  const program = [
+    "const artifact = process.argv[1];",
+    "const compiled = require(artifact);",
+    "if (typeof compiled.main !== 'function') process.exit(1);",
+    "Promise.resolve(compiled.main({ operation: 'unknown', payload: {} }, {}))",
+    ".then((response) => { if (!response || response.ok !== false) process.exit(2); })",
+    ".catch(() => process.exit(3));"
+  ].join(" ");
+  execFileSync(process.execPath, ["-e", program, artifact], { cwd, stdio: "pipe" });
+}
