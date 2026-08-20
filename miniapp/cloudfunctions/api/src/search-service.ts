@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 
 import { parseCloudRequest, type CloudRequest } from "../../../shared/contracts.js";
 
+import type { HashedUserId } from "./identity.js";
 import type { SearchEventRepository, SearchRateLimitRepository, SearchReservationOutcome } from "./repositories.js";
 import { normalizeSearchText, SEARCH_PAGE_SIZE, type SearchAdapter } from "./search-adapter.js";
 
@@ -19,10 +20,15 @@ type SearchServiceDependencies = {
   clock: Clock;
 };
 
+const SERVICE_UNAVAILABLE_ERROR = {
+  code: "SERVICE_UNAVAILABLE",
+  message: "Fixture search is temporarily unavailable"
+} as const;
+
 export class SearchService {
   constructor(private readonly dependencies: SearchServiceDependencies) {}
 
-  async search(userId: string, request: SearchVideosRequest) {
+  async search(userId: HashedUserId, request: SearchVideosRequest) {
     const keywordPepper = this.dependencies.keywordPepper.trim();
     if (keywordPepper.length === 0) {
       throw new Error("SEARCH_KEYWORD_PEPPER must be set");
@@ -41,47 +47,48 @@ export class SearchService {
       } satisfies { code: "RATE_LIMITED"; message: string };
     }
 
+    let outcome: SearchReservationOutcome = "failed";
+    let resultCount = 0;
+    let page: Awaited<ReturnType<SearchAdapter["search"]>> | null = null;
+
     try {
-      const page = await this.dependencies.adapter.search({
+      page = await this.dependencies.adapter.search({
         keyword: parsedRequest.keyword,
         page: parsedRequest.page,
         pageSize: SEARCH_PAGE_SIZE
       });
-
-      await this.finishAndAudit({
-        reservationId: reservation.id,
-        reservationStartedAt: reservation.startedAt,
-        userId,
-        page: parsedRequest.page,
-        keywordDigest,
-        outcome: "succeeded",
-        resultCount: page.items.length
-      });
-
-      return page;
-    } catch (error) {
-      await this.finishAndAudit({
-        reservationId: reservation.id,
-        reservationStartedAt: reservation.startedAt,
-        userId,
-        page: parsedRequest.page,
-        keywordDigest,
-        outcome: "failed",
-        resultCount: 0
-      });
-
-      throw {
-        code: "SERVICE_UNAVAILABLE",
-        message: "Fixture search is temporarily unavailable",
-        cause: error
-      } satisfies { code: "SERVICE_UNAVAILABLE"; message: string; cause: unknown };
+      outcome = "succeeded";
+      resultCount = page.items.length;
+    } catch {
+      outcome = "failed";
+      resultCount = 0;
     }
+
+    try {
+      await this.finishAndAudit({
+        reservationId: reservation.id,
+        reservationStartedAt: reservation.startedAt,
+        userId,
+        page: parsedRequest.page,
+        keywordDigest,
+        outcome,
+        resultCount
+      });
+    } catch {
+      throw SERVICE_UNAVAILABLE_ERROR;
+    }
+
+    if (page) {
+      return page;
+    }
+
+    throw SERVICE_UNAVAILABLE_ERROR;
   }
 
   private async finishAndAudit(input: {
     reservationId: string;
     reservationStartedAt: string;
-    userId: string;
+    userId: HashedUserId;
     page: number;
     keywordDigest: string;
     outcome: SearchReservationOutcome;

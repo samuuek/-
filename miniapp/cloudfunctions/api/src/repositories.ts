@@ -1,14 +1,16 @@
+import type { HashedUserId } from "./identity.js";
+
 export type AccessRequestState = "pending";
 
 export type AccessRequestRecord = {
-  userId: string;
+  userId: HashedUserId;
   requestCode: string;
   state: AccessRequestState;
 };
 
 export type SearchReservation = {
   id: string;
-  userId: string;
+  userId: HashedUserId;
   startedAt: string;
 };
 
@@ -25,7 +27,7 @@ export type FinishedSearchReservation = SearchReservation & {
 export type SearchEventStatus = SearchReservationOutcome;
 
 export type SearchEventRecord = {
-  userId: string;
+  userId: HashedUserId;
   keywordDigest: string;
   page: number;
   status: SearchEventStatus;
@@ -36,11 +38,11 @@ export type SearchEventRecord = {
 };
 
 export interface AllowedUserRepository {
-  has(userId: string): Promise<boolean>;
+  has(userId: HashedUserId): Promise<boolean>;
 }
 
 export interface AccessRequestRepository {
-  findByUserId(userId: string): Promise<AccessRequestRecord | null>;
+  findByUserId(userId: HashedUserId): Promise<AccessRequestRecord | null>;
   createPending(input: AccessRequestRecord): Promise<AccessRequestRecord>;
 }
 
@@ -49,7 +51,7 @@ export interface SearchEventRepository {
 }
 
 export interface SearchRateLimitRepository {
-  tryStart(input: { userId: string }): Promise<SearchReservation | null>;
+  tryStart(input: { userId: HashedUserId }): Promise<SearchReservation | null>;
   finish(input: {
     reservationId: string;
     outcome: SearchReservationOutcome;

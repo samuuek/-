@@ -8,21 +8,22 @@ import type {
   SearchRateLimitRepository,
   SearchReservation
 } from "../cloudfunctions/api/src/repositories.js";
+import type { HashedUserId } from "../cloudfunctions/api/src/identity.js";
 
 type RawAccessRequestRecord = {
-  userId: string;
+  userId: HashedUserId;
   requestCode: string;
   state: "pending" | "approved";
 };
 
 export class InMemoryAllowedUserRepository implements AllowedUserRepository {
-  private readonly allowedUsers = new Set<string>();
+  private readonly allowedUsers = new Set<HashedUserId>();
 
-  async has(userId: string) {
+  async has(userId: HashedUserId) {
     return this.allowedUsers.has(userId);
   }
 
-  async add(userId: string) {
+  async add(userId: HashedUserId) {
     this.allowedUsers.add(userId);
   }
 }
@@ -30,7 +31,7 @@ export class InMemoryAllowedUserRepository implements AllowedUserRepository {
 export class InMemoryAccessRequestRepository implements AccessRequestRepository {
   private readonly requests = new Map<string, AccessRequestRecord>();
 
-  async findByUserId(userId: string) {
+  async findByUserId(userId: HashedUserId) {
     return this.requests.get(userId) ?? null;
   }
 
@@ -87,7 +88,7 @@ export class InMemorySearchRateLimitRepository implements SearchRateLimitReposit
 
   constructor(private readonly dependencies: { clock: Clock }) {}
 
-  async tryStart(input: { userId: string }) {
+  async tryStart(input: { userId: HashedUserId }) {
     const nowMs = this.dependencies.clock.now().getTime();
     const userReservations = this.reservations.filter((reservation) => reservation.userId === input.userId);
 
@@ -124,6 +125,19 @@ export class InMemorySearchRateLimitRepository implements SearchRateLimitReposit
 
     if (!reservation) {
       throw new Error(`Unknown search reservation: ${input.reservationId}`);
+    }
+
+    if (reservation.finishedAt) {
+      if (
+        reservation.outcome !== input.outcome ||
+        reservation.resultCount !== input.resultCount ||
+        reservation.durationMs !== input.durationMs ||
+        reservation.dataMode !== input.dataMode
+      ) {
+        throw new Error(`Search reservation already finished: ${input.reservationId}`);
+      }
+
+      return reservation as FinishedSearchReservation;
     }
 
     reservation.finishedAt = this.dependencies.clock.now().toISOString();

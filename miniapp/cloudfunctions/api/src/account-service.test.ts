@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { InMemoryAccessRequestRepository, InMemoryAllowedUserRepository } from "../../../tests/in-memory-repositories.js";
 import { AccountService } from "./account-service.js";
-import { hashWechatUser } from "./identity.js";
+import { hashWechatUser, parseHashedUserId } from "./identity.js";
 
 describe("hashWechatUser", () => {
   it("returns a stable sha256 hmac digest without exposing the openid", () => {
@@ -11,6 +11,14 @@ describe("hashWechatUser", () => {
     expect(digest).toMatch(/^[a-f0-9]{64}$/);
     expect(digest).toBe(hashWechatUser("openid-a", "server-pepper"));
     expect(digest).not.toContain("openid-a");
+  });
+
+  it("accepts only lowercase sha256 hex digests when parsing stored user ids", () => {
+    const digest = hashWechatUser("openid-a", "server-pepper");
+
+    expect(parseHashedUserId(digest)).toBe(digest);
+    expect(() => parseHashedUserId("openid-a")).toThrow(/hashed user id/i);
+    expect(() => parseHashedUserId(digest.toUpperCase())).toThrow(/hashed user id/i);
   });
 });
 
@@ -67,6 +75,7 @@ describe("AccountService.getStatus", () => {
     expect(firstStatus.requestCode).toMatch(/^[A-Z0-9]{12}$/);
     expect(secondStatus.requestCode).toBe(firstStatus.requestCode);
     expect(accessRequests.list()).toHaveLength(1);
+    expect(accessRequests.list()[0]?.userId).toMatch(/^[a-f0-9]{64}$/);
     expect(accessRequests.list()[0]?.userId).not.toBe("openid-a");
   });
 
