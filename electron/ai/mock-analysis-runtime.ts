@@ -13,7 +13,7 @@ const response = JSON.stringify({
 
 function delay(signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(resolve, 450);
+    const timer = setTimeout(resolve, 2_000);
     const abort = () => { clearTimeout(timer); reject(new DOMException("cancelled", "AbortError")); };
     if (signal?.aborted) abort(); else signal?.addEventListener("abort", abort, { once: true });
   });
