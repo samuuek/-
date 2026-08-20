@@ -11,16 +11,17 @@ npm run test:miniapp
 npm run verify:miniapp
 ```
 
-`test:miniapp` runs the mini-program tests and the release-verifier tests. `verify:miniapp` rebuilds the uploadable cloud artifact and scans the actual deployable client and cloud-function files. It fails closed for secrets, raw identity use outside the one CloudBase identity boundary, browser automation/scraping dependencies, non-HTTPS links, source maps, `.env` files, client-side database access, client owner identifiers, unapproved live-mode switches, and test fixtures in the client bundle.
+`test:miniapp` runs the mini-program tests and the release-verifier tests. `verify:miniapp` recreates the deterministic pre-upload staging area at `miniapp/dist/` and scans every staged upload file. It fails closed for secrets, raw identity use outside the one CloudBase identity boundary, browser automation/scraping dependencies, non-HTTPS links, source maps, `.env` files, client-side database access, client owner identifiers, unapproved live-mode switches, source TypeScript, local `node_modules`, and test/fixture files in the upload tree.
 
 ## CloudBase setup — NEEDS_USER_ACTION
 
 The mini-program owner must complete the following in the official WeChat Developer Tools and Cloud Development console. Do not put an AppID, environment ID, pepper, access token, or platform secret in this repository or in chat.
 
-1. In WeChat Developer Tools, import `miniapp/project.config.json`, select the owner's real AppID through private local project settings, and create or select one Cloud Development environment. The committed project keeps only `touristappid`.
-2. From `miniapp`, run `npm run build`. Deploy `miniapp/cloudfunctions/api/index.js` as the single cloud function named `api`, using the default `index.main` entry point. Install the nested cloud-function lockfile dependencies so `wx-server-sdk` is available in the cloud runtime.
-3. In the CloudBase server-side secret configuration, set `WECHAT_USER_PEPPER` and `SEARCH_KEYWORD_PEPPER`. These are server-only values. The API fails closed when either is absent; never copy their values to the client, database records, source files, screenshots, or logs.
-4. Create the collections and indexes below before testing. Cloud database permissions must not grant the client direct collection reads or writes; only the `api` cloud function accesses these collections.
+1. In WeChat Developer Tools, import `miniapp/project.config.json`, select the owner's real AppID through private local project settings, and create or select one Cloud Development environment. The committed project keeps only `touristappid`; its public roots point only to `dist/miniprogram/` and `dist/cloudfunctions/`.
+2. From `miniapp`, run `npm run build` (or run `npm run verify:miniapp` at repository root). This recreates the pre-upload staging area: `miniapp/dist/miniprogram/` contains bundled JavaScript plus the required WXML/WXSS/JSON, while `miniapp/dist/cloudfunctions/api/` contains only `index.js`, `package.json`, and `package-lock.json`.
+3. Deploy `miniapp/dist/cloudfunctions/api/` as the single cloud function named `api`, using the default `index.main` entry point. CloudBase installs the production dependency declared in the staged package manifest; do not upload local `node_modules`, test files, source TypeScript, or source maps.
+4. In the CloudBase server-side secret configuration, set `WECHAT_USER_PEPPER` and `SEARCH_KEYWORD_PEPPER`. These are server-only values. The API fails closed when either is absent; never copy their values to the client, database records, source files, screenshots, or logs.
+5. Create the collections and indexes below before testing. Cloud database permissions must not grant the client direct collection reads or writes; only the `api` cloud function accesses these collections.
 
 ### Collections, indexes, and retention
 

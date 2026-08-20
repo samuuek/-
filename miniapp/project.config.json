@@ -1,8 +1,8 @@
 {
   "appid": "touristappid",
   "compileType": "miniprogram",
-  "miniprogramRoot": "miniprogram/",
-  "cloudfunctionRoot": "cloudfunctions/",
+  "miniprogramRoot": "dist/miniprogram/",
+  "cloudfunctionRoot": "dist/cloudfunctions/",
   "setting": {
     "es6": true,
     "enhance": true,

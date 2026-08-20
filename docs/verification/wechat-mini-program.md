@@ -8,7 +8,7 @@
 | 项目 | 状态 | 证据 / 说明 |
 | --- | --- | --- |
 | 小程序单元测试 | PASS（本次开发机） | 运行 `npm run test:miniapp`；发布前须在提交版本重新运行。 |
-| 上传工件安全扫描 | PASS（本次开发机） | 运行 `npm run verify:miniapp`；会先重新构建 `cloudfunctions/api/index.js`，再对可部署客户端与云函数工件执行失败关闭扫描。 |
+| 上传工件安全扫描 | PASS（本次开发机） | 运行 `npm run verify:miniapp`；会重建并扫描 `miniapp/dist/miniprogram` 与 `miniapp/dist/cloudfunctions/api` 的全部暂存上传文件。 |
 | 微信开发者工具发现 | PASS（只读） | 发现本机命令行入口 `C:\Program Files (x86)\Tencent\微信web开发者工具\cli.bat`；未启动、未登录、未上传，因为这些步骤需要账号主体授权。 |
 | 测试数据模式 | PASS（代码级） | 服务端只接受 `fixture`，`service_config/runtime` 缺失或异常时失败关闭。 |
 | 桌面应用隔离 | PASS（代码级） | 小程序只调用云函数 `api`，不读取 Electron、SQLite、桌面登录态或本地文件。 |
@@ -18,9 +18,9 @@
 
 | 项目 | 状态 | 账号主体本人需执行的最小动作 |
 | --- | --- | --- |
-| 真实 AppID | NEEDS_USER_ACTION | 在微信开发者工具的私有项目设置中选择真实 AppID；不得提交到仓库。 |
+| 真实 AppID | NEEDS_USER_ACTION | 在微信开发者工具的私有项目设置中选择真实 AppID；公开项目配置只指向 `dist` 暂存上传目录，不得提交真实 AppID。 |
 | 云开发环境 | NEEDS_USER_ACTION | 在官方控制台创建或选择环境，并在本地开发者工具中绑定。 |
-| 云函数 `api` | NEEDS_USER_ACTION | 运行构建后，在开发者工具部署 `cloudfunctions/api`，默认入口为 `index.main`。 |
+| 云函数 `api` | NEEDS_USER_ACTION | 运行构建后，在开发者工具部署 `dist/cloudfunctions/api`，默认入口为 `index.main`；CloudBase 根据暂存包清单安装生产依赖。 |
 | 服务端 pepper | NEEDS_USER_ACTION | 仅在 CloudBase 服务端安全配置中设置 `WECHAT_USER_PEPPER` 和 `SEARCH_KEYWORD_PEPPER`。 |
 | 集合与索引 | NEEDS_USER_ACTION | 按 `miniapp/README.md` 创建 7 个集合，配置 favorites/allowlist 唯一键和 `search_events`、`security_logs` 的 30 天 TTL（`2592000` 秒）。 |
 | `service_config/runtime` | NEEDS_USER_ACTION | 写入准确 fixture 配置：`{"dataMode":"fixture","apiVersion":"v1","searchEnabled":true}`。 |

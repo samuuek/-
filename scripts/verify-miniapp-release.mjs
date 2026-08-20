@@ -4,8 +4,11 @@ import { fileURLToPath } from "node:url";
 
 const SCRIPT_DIRECTORY = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_MINIAPP_ROOT = path.resolve(SCRIPT_DIRECTORY, "..", "miniapp");
-const CLOUD_ARTIFACT_RELATIVE_PATH = path.join("cloudfunctions", "api", "index.js");
-const IDENTITY_BOUNDARY = /(?:\w+\.)?getWXContext\s*\(\s*\)\s*\.\s*OPENID/g;
+const SOURCE_IDENTITY_BOUNDARY_RELATIVE_PATH = "cloudfunctions/api/index.ts";
+const STAGED_CLIENT_ROOT_RELATIVE_PATH = "dist/miniprogram";
+const STAGED_CLOUD_ROOT_RELATIVE_PATH = "dist/cloudfunctions/api";
+const STAGED_CLOUD_ARTIFACT_RELATIVE_PATH = `${STAGED_CLOUD_ROOT_RELATIVE_PATH}/index.js`;
+const IDENTITY_ASSIGNMENT = /const\s+openId\s*=\s*dependencies\.getWXContext\s*\(\s*\)\s*\.\s*OPENID\s*;/g;
 const ALLOWED_HTTP_LITERALS = new Set([
   "http://json-schema.org/draft-07/schema#",
   "http://json-schema.org/draft-04/schema#"
@@ -28,8 +31,8 @@ export function verifyConfig(config) {
 export function verifyText(text, relativePath = "artifact") {
   const errors = [];
   const normalizedPath = relativePath.split(path.sep).join("/");
-  const isClient = normalizedPath.startsWith("miniprogram/") || normalizedPath === "client.js";
-  const isCloudArtifact = normalizedPath === "cloudfunctions/api/index.js";
+  const isClient = normalizedPath.startsWith(`${STAGED_CLIENT_ROOT_RELATIVE_PATH}/`) || normalizedPath === "client.js";
+  const isIdentityBoundaryFile = normalizedPath === SOURCE_IDENTITY_BOUNDARY_RELATIVE_PATH || normalizedPath === STAGED_CLOUD_ARTIFACT_RELATIVE_PATH;
 
   if (/\b(?:playwright|puppeteer|selenium|browserless|cheerio|scrap(?:e|ing)|crawler)\b/i.test(text)) {
     errors.push("scraper or browser automation dependency");
@@ -51,8 +54,9 @@ export function verifyText(text, relativePath = "artifact") {
     errors.push("unapproved live data mode");
   }
 
-  const remainingOpenId = text.replace(IDENTITY_BOUNDARY, "");
-  if (/\bOPENID\b/.test(remainingOpenId) || (isClient && /\bopenId\b/i.test(text))) {
+  if (/\bOPENID\b/i.test(text)) {
+    if (!isIdentityBoundaryFile || !hasOnlySafeIdentityBoundary(text)) errors.push("raw OPENID outside the CloudBase identity boundary");
+  } else if (isClient && /\bopenId\b/i.test(text)) {
     errors.push("raw OPENID outside the CloudBase identity boundary");
   }
 
@@ -76,10 +80,6 @@ export function verifyText(text, relativePath = "artifact") {
     }
   }
 
-  if (!isCloudArtifact && /(?:^|\/)cloudfunctions\/api\/index\.js$/.test(normalizedPath)) {
-    errors.push("unexpected CloudBase artifact location");
-  }
-
   if (errors.length > 0) {
     throw new Error(`${normalizedPath}: ${errors.join("; ")}`);
   }
@@ -87,33 +87,44 @@ export function verifyText(text, relativePath = "artifact") {
 
 export async function scanReleaseArtifacts(miniappRoot = DEFAULT_MINIAPP_ROOT) {
   const errors = [];
-  const clientRoot = path.join(miniappRoot, "miniprogram");
-  const cloudRoot = path.join(miniappRoot, "cloudfunctions", "api");
-  const cloudArtifact = path.join(miniappRoot, CLOUD_ARTIFACT_RELATIVE_PATH);
+  const clientRoot = path.join(miniappRoot, STAGED_CLIENT_ROOT_RELATIVE_PATH);
+  const cloudRoot = path.join(miniappRoot, STAGED_CLOUD_ROOT_RELATIVE_PATH);
+  const cloudArtifact = path.join(miniappRoot, STAGED_CLOUD_ARTIFACT_RELATIVE_PATH);
+  const sourceIdentityBoundary = path.join(miniappRoot, SOURCE_IDENTITY_BOUNDARY_RELATIVE_PATH);
 
   for (const root of [clientRoot, cloudRoot]) {
     try {
       await stat(root);
     } catch {
-      errors.push(`Missing deployable artifact directory: ${path.relative(miniappRoot, root)}`);
+      errors.push(`Missing staged upload directory: ${path.relative(miniappRoot, root)}`);
     }
   }
 
   try {
     await stat(cloudArtifact);
   } catch {
-    errors.push(`Missing built cloud artifact: ${CLOUD_ARTIFACT_RELATIVE_PATH.split(path.sep).join("/")}`);
+    errors.push(`Missing staged cloud artifact: ${STAGED_CLOUD_ARTIFACT_RELATIVE_PATH}`);
   }
 
   if (errors.length > 0) {
     throw new Error(errors.join("\n"));
   }
 
-  for (const filePath of await listArtifactFiles(clientRoot, { excludeTests: true })) {
+  await validateProjectConfig(miniappRoot, errors);
+  await validateRequiredClientArtifacts(clientRoot, errors);
+  await validateRequiredCloudArtifacts(cloudRoot, errors);
+
+  try {
+    verifyText(await readFile(sourceIdentityBoundary, "utf8"), SOURCE_IDENTITY_BOUNDARY_RELATIVE_PATH);
+  } catch (error) {
+    errors.push(error instanceof Error ? error.message : "Could not verify the CloudBase identity boundary");
+  }
+
+  for (const filePath of await listArtifactFiles(clientRoot)) {
     await collectTextFailures(miniappRoot, filePath, errors);
   }
 
-  for (const filePath of await listArtifactFiles(cloudRoot, { excludeTests: true, excludeNodeModules: true })) {
+  for (const filePath of await listArtifactFiles(cloudRoot)) {
     await collectTextFailures(miniappRoot, filePath, errors);
   }
 
@@ -122,17 +133,78 @@ export async function scanReleaseArtifacts(miniappRoot = DEFAULT_MINIAPP_ROOT) {
   }
 }
 
-async function listArtifactFiles(directory, options) {
+function hasOnlySafeIdentityBoundary(text) {
+  const assignments = [...text.matchAll(IDENTITY_ASSIGNMENT)];
+  if (assignments.length !== 1 || (text.match(/\bOPENID\b/g) ?? []).length !== 1) return false;
+
+  const remainingUses = text
+    .slice(assignments[0].index)
+    .replace(IDENTITY_ASSIGNMENT, "")
+    .replace(/\btypeof\s+openId\b/g, "")
+    .replace(/\bopenId\s*\.\s*length\b/g, "")
+    .replace(/\bdependencies\s*\.\s*handle\s*\(\s*event\s*,\s*openId\s*\)/g, "");
+
+  return !/\bopenId\b/i.test(remainingUses);
+}
+
+async function validateProjectConfig(miniappRoot, errors) {
+  try {
+    const config = JSON.parse(await readFile(path.join(miniappRoot, "project.config.json"), "utf8"));
+    if (config.miniprogramRoot !== "dist/miniprogram/" || config.cloudfunctionRoot !== "dist/cloudfunctions/") {
+      errors.push("project.config.json must point WeChat DevTools to the staged dist upload roots");
+    }
+  } catch {
+    errors.push("project.config.json is required for staged upload verification");
+  }
+}
+
+async function validateRequiredClientArtifacts(clientRoot, errors) {
+  const appJsonPath = path.join(clientRoot, "app.json");
+  const required = ["app.js", "app.json", "app.wxss"];
+  try {
+    const appConfig = JSON.parse(await readFile(appJsonPath, "utf8"));
+    if (!Array.isArray(appConfig.pages) || appConfig.pages.length === 0) {
+      errors.push("staged app.json must declare at least one page");
+    } else {
+      for (const page of appConfig.pages) required.push(...artifactTriplet(page));
+    }
+  } catch {
+    errors.push("staged app.json must be valid JSON");
+  }
+
+  required.push(...artifactTriplet("components/video-card/video-card"));
+  for (const relativePath of required) {
+    try {
+      await stat(path.join(clientRoot, relativePath));
+    } catch {
+      errors.push(`Missing required staged client artifact: ${relativePath}`);
+    }
+  }
+}
+
+async function validateRequiredCloudArtifacts(cloudRoot, errors) {
+  for (const relativePath of ["index.js", "package.json", "package-lock.json"]) {
+    try {
+      await stat(path.join(cloudRoot, relativePath));
+    } catch {
+      errors.push(`Missing required staged cloud artifact: ${relativePath}`);
+    }
+  }
+}
+
+function artifactTriplet(route) {
+  return ["js", "json", "wxml", "wxss"].map((extension) => `${route}.${extension}`);
+}
+
+async function listArtifactFiles(directory) {
   const entries = await readdir(directory, { withFileTypes: true });
   const files = [];
   for (const entry of entries) {
-    if (options.excludeNodeModules && entry.name === "node_modules") continue;
     const fullPath = path.join(directory, entry.name);
     if (entry.isDirectory()) {
-      files.push(...(await listArtifactFiles(fullPath, options)));
+      files.push(...(await listArtifactFiles(fullPath)));
       continue;
     }
-    if (options.excludeTests && /\.(?:test|spec)\.[^.]+$/i.test(entry.name)) continue;
     files.push(fullPath);
   }
   return files;
@@ -142,12 +214,20 @@ async function collectTextFailures(miniappRoot, filePath, errors) {
   const relativePath = path.relative(miniappRoot, filePath).split(path.sep).join("/");
   const fileName = path.basename(filePath);
 
-  if (fileName === ".env" || fileName.startsWith(".env.") || fileName.endsWith(".map")) {
+  if (/(?:^|\/)node_modules(?:\/|$)/.test(relativePath) || /(?:^|\/)(?:tests?|__tests__|fixtures?)(?:\/|$)|\.(?:test|spec)\.[^.]+$/i.test(relativePath)) {
+    errors.push(`${relativePath}: forbidden source, test, fixture, or local dependency path in upload staging`);
+    return;
+  }
+
+  if (fileName === ".env" || fileName.startsWith(".env.") || fileName.endsWith(".map") || /\.d?ts$/i.test(fileName)) {
     errors.push(`${relativePath}: forbidden deployable file`);
     return;
   }
 
-  if (!/\.(?:js|ts|json|wxml|wxss)$/i.test(fileName)) return;
+  if (!/\.(?:js|json|wxml|wxss)$/i.test(fileName)) {
+    errors.push(`${relativePath}: unrecognized file in upload staging`);
+    return;
+  }
 
   let text;
   try {
