@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { CloudRequest } from "../../../shared/contracts.js";
 import type { NormalizedVideo } from "../../../shared/domain.js";
 
-import { isOfficialContentUrl } from "../../components/video-card/video-card.js";
+import { isOfficialContentUrl } from "../../utils/official-content-url.js";
 import { createSearchPageModel, resolveOfficialNavigationUrl, searchPageDefinition } from "./search.js";
 
 type Deferred<T> = {

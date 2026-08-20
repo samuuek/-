@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { scanReleaseArtifacts, verifyConfig, verifyText } from "./verify-miniapp-release.mjs";
+import * as releaseVerifier from "./verify-miniapp-release.mjs";
+
+const { scanReleaseArtifacts, verifyConfig, verifyText } = releaseVerifier;
 
 test("rejects a raw client secret in a deployable artifact", () => {
   assert.throws(
@@ -77,6 +79,48 @@ test("rejects an OPENID identity-boundary read when it is returned, logged, save
     () => verifyText("const openId = dependencies.getWXContext().OPENID;", "cloudfunctions/api/dist/index.js"), /openid/i);
 });
 
+test("rejects the former 3.65 MB client tree with release headroom below the platform ceiling", () => {
+  assert.equal(typeof releaseVerifier.verifyClientPackageBytes, "function");
+  assert.throws(
+    () => releaseVerifier.verifyClientPackageBytes(3_650_000),
+    /1,?800,?000|package size|client package/i
+  );
+  assert.doesNotThrow(() => releaseVerifier.verifyClientPackageBytes(1_799_999));
+});
+
+test("rejects utility-only client bundles and multiple framework registrations", () => {
+  assert.equal(typeof releaseVerifier.verifyClientJavaScriptArtifact, "function");
+  assert.throws(
+    () => releaseVerifier.verifyClientJavaScriptArtifact(
+      "globalThis.utility = true;",
+      "dist/miniprogram/services/cloud-api.js"
+    ),
+    /registration entry|orphan|utility/i
+  );
+  assert.throws(
+    () => releaseVerifier.verifyClientJavaScriptArtifact(
+      "Page({}); Component({});",
+      "dist/miniprogram/pages/search/search.js"
+    ),
+    /Page|Component|registration/i
+  );
+});
+
+test("requires client cloud initialization to use the AppID default environment", () => {
+  assert.equal(typeof releaseVerifier.verifyClientJavaScriptArtifact, "function");
+  assert.throws(
+    () => releaseVerifier.verifyClientJavaScriptArtifact(
+      "App({onLaunch(){wx.cloud.init({env:'invented-environment',traceUser:true})}});",
+      "dist/miniprogram/app.js"
+    ),
+    /default environment|env/i
+  );
+  assert.doesNotThrow(() => releaseVerifier.verifyClientJavaScriptArtifact(
+    "App({onLaunch(){wx.cloud.init({traceUser:true})}});",
+    "dist/miniprogram/app.js"
+  ));
+});
+
 test("builds deterministic pre-upload staging roots without source TypeScript or local dependencies", async () => {
   const { buildUploadArtifacts } = await import("./build-miniapp-upload-artifacts.mjs");
   const miniappRoot = path.resolve(import.meta.dirname, "..", "miniapp");
@@ -103,6 +147,39 @@ test("builds deterministic pre-upload staging roots without source TypeScript or
   }
 
   await assert.rejects(() => stat(path.join(miniappRoot, "dist/miniprogram/pages/search/search.ts")));
+  await assert.rejects(() => stat(path.join(miniappRoot, "dist/miniprogram/services/cloud-api.js")));
+  await assert.rejects(() => stat(path.join(miniappRoot, "dist/miniprogram/state/session.js")));
   await assert.rejects(() => stat(path.join(miniappRoot, "dist/cloudfunctions/api/node_modules")));
+
+  const clientFiles = await listFiles(path.join(miniappRoot, "dist/miniprogram"));
+  const totalClientBytes = (await Promise.all(clientFiles.map(async (filePath) => (await stat(filePath)).size)))
+    .reduce((total, size) => total + size, 0);
+  assert.ok(totalClientBytes <= 1_800_000, `client package is ${totalClientBytes} bytes`);
+
+  for (const relativePath of [
+    "app.js",
+    "pages/access/access.js",
+    "pages/search/search.js",
+    "pages/favorites/favorites.js",
+    "pages/settings/settings.js",
+    "components/video-card/video-card.js"
+  ]) {
+    const source = await readFile(path.join(miniappRoot, "dist/miniprogram", relativePath), "utf8");
+    assert.doesNotThrow(() => releaseVerifier.verifyClientJavaScriptArtifact(
+      source,
+      `dist/miniprogram/${relativePath}`
+    ));
+  }
   await assert.doesNotReject(() => scanReleaseArtifacts(miniappRoot));
 });
+
+async function listFiles(directory) {
+  const entries = await readdir(directory, { withFileTypes: true });
+  const files = [];
+  for (const entry of entries) {
+    const fullPath = path.join(directory, entry.name);
+    if (entry.isDirectory()) files.push(...(await listFiles(fullPath)));
+    else files.push(fullPath);
+  }
+  return files;
+}

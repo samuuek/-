@@ -43,6 +43,28 @@ function createVideo(index: number, overrides: Partial<(typeof SYNTHETIC_FIXTURE
 }
 
 describe("FavoritesService", () => {
+  it("delegates owner-scoped page windows to the repository instead of loading all favorites", async () => {
+    const userId = hashedUserId("openid-user-a");
+    const calls: unknown[] = [];
+    const service = new FavoritesService({
+      favorites: {
+        async listPageByUserId(input: unknown) {
+          calls.push(input);
+          return [];
+        }
+      } as never,
+      clock: new FakeClock(Date.parse("2026-08-20T00:00:00.000Z")),
+      createId: () => "favorite-unused"
+    });
+
+    await expect(service.list(userId, { page: 3 })).resolves.toEqual({
+      items: [],
+      page: 3,
+      hasMore: false
+    });
+    expect(calls).toEqual([{ userId, skip: 20, limit: 11 }]);
+  });
+
   it("returns the existing favorite for duplicate adds without changing the original savedAt", async () => {
     const clock = new FakeClock(Date.parse("2026-08-20T00:00:00.000Z"));
     const idFactory = new FakeFavoriteIdFactory();

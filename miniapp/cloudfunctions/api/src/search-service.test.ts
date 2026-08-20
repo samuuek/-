@@ -6,7 +6,7 @@ import {
 } from "../../../tests/in-memory-repositories.js";
 import { FixtureSearchAdapter } from "./fixture-search-adapter.js";
 import { hashWechatUser } from "./identity.js";
-import type { SearchAdapter } from "./search-adapter.js";
+import type { SearchAdapter, SearchAdapterRequest } from "./search-adapter.js";
 import { SearchService } from "./search-service.js";
 
 class FakeClock {
@@ -22,6 +22,12 @@ class FakeClock {
 }
 
 const USER_PEPPER = "user-pepper";
+
+const supportedAdapterPageSize: SearchAdapterRequest["pageSize"] = 10;
+// @ts-expect-error Search adapters must never accept a client-selected page size.
+const unsupportedAdapterPageSize: SearchAdapterRequest["pageSize"] = 11;
+void supportedAdapterPageSize;
+void unsupportedAdapterPageSize;
 
 function hashedUserId(openId: string) {
   return hashWechatUser(openId, USER_PEPPER);

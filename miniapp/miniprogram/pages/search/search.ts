@@ -1,7 +1,7 @@
 import type { AppGlobalData } from "../../app.js";
 import type { CloudFunctionAdapter } from "../../services/cloud-api.js";
 import { CloudClientError, callCloud, toClientError } from "../../services/cloud-api.js";
-import { isOfficialContentUrl } from "../../components/video-card/video-card.js";
+import { isOfficialContentUrl } from "../../utils/official-content-url.js";
 import type { NormalizedVideo } from "../../../shared/domain.js";
 
 const FIXTURE_BANNER = "测试数据，不代表抖音实时结果";

@@ -91,7 +91,7 @@ export interface SearchRateLimitRepository {
 
 export interface FavoritesRepository {
   insertOrGet(input: FavoriteRecord): Promise<FavoriteRecord>;
-  listByUserId(userId: HashedUserId): Promise<FavoriteRecord[]>;
+  listPageByUserId(input: { userId: HashedUserId; skip: number; limit: 11 }): Promise<FavoriteRecord[]>;
   removeByUserIdAndVideo(input: {
     userId: HashedUserId;
     platform: Favorite["platform"];

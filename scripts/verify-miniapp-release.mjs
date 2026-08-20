@@ -1,6 +1,7 @@
 import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 
 const SCRIPT_DIRECTORY = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_MINIAPP_ROOT = path.resolve(SCRIPT_DIRECTORY, "..", "miniapp");
@@ -8,6 +9,7 @@ const SOURCE_IDENTITY_BOUNDARY_RELATIVE_PATH = "cloudfunctions/api/index.ts";
 const STAGED_CLIENT_ROOT_RELATIVE_PATH = "dist/miniprogram";
 const STAGED_CLOUD_ROOT_RELATIVE_PATH = "dist/cloudfunctions/api";
 const STAGED_CLOUD_ARTIFACT_RELATIVE_PATH = `${STAGED_CLOUD_ROOT_RELATIVE_PATH}/index.js`;
+export const CLIENT_PACKAGE_LIMIT_BYTES = 1_800_000;
 const IDENTITY_ASSIGNMENT = /const\s+openId\s*=\s*dependencies\.getWXContext\s*\(\s*\)\s*\.\s*OPENID\s*;/g;
 const ALLOWED_HTTP_LITERALS = new Set([
   "http://json-schema.org/draft-07/schema#",
@@ -72,6 +74,10 @@ export function verifyText(text, relativePath = "artifact") {
     errors.push("test fixture outside the explicit fixture bundle");
   }
 
+  if (isClient && /DYNAMIC_CURRENT_ENV/i.test(text)) {
+    errors.push("invented client environment identifier");
+  }
+
   for (const match of text.matchAll(/http:\/\/[^\s"'`<>)}\]]+/gi)) {
     const url = match[0];
     if (!url.startsWith("http://[") && !ALLOWED_HTTP_LITERALS.has(url)) {
@@ -82,6 +88,84 @@ export function verifyText(text, relativePath = "artifact") {
 
   if (errors.length > 0) {
     throw new Error(`${normalizedPath}: ${errors.join("; ")}`);
+  }
+}
+
+export function verifyClientPackageBytes(totalBytes) {
+  if (!Number.isSafeInteger(totalBytes) || totalBytes < 0) {
+    throw new Error("Client package size is invalid");
+  }
+  if (totalBytes > CLIENT_PACKAGE_LIMIT_BYTES) {
+    throw new Error(`Client package size ${totalBytes} exceeds the ${CLIENT_PACKAGE_LIMIT_BYTES} byte release limit`);
+  }
+}
+
+export function verifyClientJavaScriptArtifact(text, relativePath) {
+  const normalizedPath = relativePath.split(path.sep).join("/");
+  const expectedRegistration = expectedClientRegistration(normalizedPath);
+  if (!expectedRegistration) {
+    throw new Error(`${normalizedPath}: orphan utility output is not a registration entry`);
+  }
+
+  const registrations = { App: [], Page: [], Component: [] };
+  const cloudInitCalls = [];
+  const sandbox = {
+    App(definition) { registrations.App.push(definition); return definition; },
+    Page(definition) { registrations.Page.push(definition); return definition; },
+    Component(definition) { registrations.Component.push(definition); return definition; },
+    getApp() { return { globalData: { sessionStore: { getSnapshot() { return {}; } } } }; },
+    wx: {
+      cloud: {
+        init(options) { cloudInitCalls.push(options); },
+        async callFunction() { return { result: undefined }; }
+      },
+      reLaunch() {},
+      setClipboardData() {},
+      showToast() {}
+    },
+    URL,
+    TextDecoder,
+    TextEncoder,
+    console: { debug() {}, error() {}, info() {}, log() {}, warn() {} },
+    clearTimeout,
+    setTimeout
+  };
+
+  try {
+    runInNewContext(text, sandbox, { timeout: 2_000 });
+  } catch (error) {
+    throw new Error(`${normalizedPath}: client entry could not execute for registration verification (${error instanceof Error ? error.message : "unknown error"})`);
+  }
+
+  for (const registration of ["App", "Page", "Component"]) {
+    const expectedCount = registration === expectedRegistration ? 1 : 0;
+    if (registrations[registration].length !== expectedCount) {
+      throw new Error(
+        `${normalizedPath}: expected one ${expectedRegistration} registration and no other registration; found ${registration}=${registrations[registration].length}`
+      );
+    }
+  }
+
+  if (expectedRegistration === "App") {
+    const definition = registrations.App[0];
+    if (!definition || typeof definition.onLaunch !== "function") {
+      throw new Error(`${normalizedPath}: App must initialize CloudBase on launch`);
+    }
+    try {
+      definition.onLaunch.call({ globalData: definition.globalData });
+    } catch (error) {
+      throw new Error(`${normalizedPath}: App launch failed during CloudBase verification (${error instanceof Error ? error.message : "unknown error"})`);
+    }
+    const options = cloudInitCalls[0];
+    if (
+      cloudInitCalls.length !== 1 ||
+      !options ||
+      options.traceUser !== true ||
+      Object.prototype.hasOwnProperty.call(options, "env") ||
+      Object.keys(options).some((key) => key !== "traceUser")
+    ) {
+      throw new Error(`${normalizedPath}: client must initialize the AppID default environment with traceUser only`);
+    }
   }
 }
 
@@ -120,7 +204,16 @@ export async function scanReleaseArtifacts(miniappRoot = DEFAULT_MINIAPP_ROOT) {
     errors.push(error instanceof Error ? error.message : "Could not verify the CloudBase identity boundary");
   }
 
-  for (const filePath of await listArtifactFiles(clientRoot)) {
+  const clientFiles = await listArtifactFiles(clientRoot);
+  const totalClientBytes = (await Promise.all(clientFiles.map(async (filePath) => (await stat(filePath)).size)))
+    .reduce((total, size) => total + size, 0);
+  try {
+    verifyClientPackageBytes(totalClientBytes);
+  } catch (error) {
+    errors.push(error instanceof Error ? error.message : "Could not verify the client package size");
+  }
+
+  for (const filePath of clientFiles) {
     await collectTextFailures(miniappRoot, filePath, errors);
   }
 
@@ -133,9 +226,29 @@ export async function scanReleaseArtifacts(miniappRoot = DEFAULT_MINIAPP_ROOT) {
   }
 }
 
+function expectedClientRegistration(normalizedPath) {
+  if (normalizedPath === `${STAGED_CLIENT_ROOT_RELATIVE_PATH}/app.js`) return "App";
+  const parts = normalizedPath.split("/");
+  if (
+    parts.length === 5 &&
+    parts[0] === "dist" &&
+    parts[1] === "miniprogram" &&
+    (parts[2] === "pages" || parts[2] === "components") &&
+    parts[4] === `${parts[3]}.js`
+  ) {
+    return parts[2] === "pages" ? "Page" : "Component";
+  }
+  return null;
+}
+
 function hasOnlySafeIdentityBoundary(text) {
   const assignments = [...text.matchAll(IDENTITY_ASSIGNMENT)];
-  if (assignments.length !== 1 || (text.match(/\bOPENID\b/g) ?? []).length !== 1) return false;
+  if ((text.match(/\bOPENID\b/g) ?? []).length !== 1) return false;
+
+  if (assignments.length === 0) {
+    return hasOnlySafeMinifiedIdentityBoundary(text);
+  }
+  if (assignments.length !== 1) return false;
 
   const remainingUses = text
     .slice(assignments[0].index)
@@ -145,6 +258,23 @@ function hasOnlySafeIdentityBoundary(text) {
     .replace(/\bdependencies\s*\.\s*handle\s*\(\s*event\s*,\s*openId\s*\)/g, "");
 
   return !/\bopenId\b/i.test(remainingUses);
+}
+
+function hasOnlySafeMinifiedIdentityBoundary(text) {
+  const assignment = text.match(
+    /(?:const|let|var)\s+([$_A-Za-z][$_A-Za-z0-9]*)\s*=\s*([$_A-Za-z][$_A-Za-z0-9]*)\.getWXContext\(\)\.OPENID;/
+  );
+  if (!assignment) return false;
+  const identityVariable = escapeRegExp(assignment[1]);
+  const dependenciesVariable = escapeRegExp(assignment[2]);
+  const safeReturn = new RegExp(
+    `return\\s+typeof\\s+${identityVariable}\\s*!==?\\s*["']string["']\\s*\\|\\|\\s*${identityVariable}\\.length\\s*===?\\s*0\\s*\\?[\\s\\S]{1,200}?\\:\\s*await\\s+${dependenciesVariable}\\.handle\\([$_A-Za-z][$_A-Za-z0-9]*\\s*,\\s*${identityVariable}\\)`
+  );
+  return safeReturn.test(text.slice(assignment.index + assignment[0].length));
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 async function validateProjectConfig(miniappRoot, errors) {
@@ -250,6 +380,14 @@ async function collectTextFailures(miniappRoot, filePath, errors) {
     verifyText(text, relativePath);
   } catch (error) {
     errors.push(error instanceof Error ? error.message : `${relativePath}: release scan failed`);
+  }
+
+  if (relativePath.startsWith(`${STAGED_CLIENT_ROOT_RELATIVE_PATH}/`) && /\.js$/i.test(fileName)) {
+    try {
+      verifyClientJavaScriptArtifact(text, relativePath);
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : `${relativePath}: client registration verification failed`);
+    }
   }
 }
 

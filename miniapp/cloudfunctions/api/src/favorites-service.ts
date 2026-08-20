@@ -26,10 +26,12 @@ export class FavoritesService {
 
   async list(userId: HashedUserId, request: FavoritesListRequest) {
     const parsedRequest = parseFavoritesListRequest(request);
-    const favorites = await this.dependencies.favorites.listByUserId(userId);
-    const sorted = [...favorites].sort(compareFavoritesForList);
     const startIndex = (parsedRequest.page - 1) * FAVORITES_PAGE_SIZE;
-    const pageItems = sorted.slice(startIndex, startIndex + FAVORITES_PAGE_SIZE + 1);
+    const pageItems = await this.dependencies.favorites.listPageByUserId({
+      userId,
+      skip: startIndex,
+      limit: 11
+    });
 
     return {
       items: pageItems.slice(0, FAVORITES_PAGE_SIZE).map(toFavorite),
@@ -100,16 +102,6 @@ function parseFavoritesRemoveRequest(input: FavoritesRemoveRequest) {
   }
 
   return parsed.payload;
-}
-
-function compareFavoritesForList(left: FavoriteRecord, right: FavoriteRecord) {
-  const savedAtDifference = right.savedAt.localeCompare(left.savedAt);
-
-  if (savedAtDifference !== 0) {
-    return savedAtDifference;
-  }
-
-  return left.id.localeCompare(right.id);
 }
 
 function toFavorite(record: FavoriteRecord): Favorite {

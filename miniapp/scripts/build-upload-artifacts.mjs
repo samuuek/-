@@ -25,6 +25,7 @@ export async function buildUploadArtifacts(miniappRoot = MINIAPP_ROOT) {
     format: "iife",
     platform: "browser",
     target: "es2017",
+    minify: true,
     sourcemap: false,
     logLevel: "silent"
   });
@@ -38,6 +39,7 @@ export async function buildUploadArtifacts(miniappRoot = MINIAPP_ROOT) {
     platform: "node",
     target: "node18",
     external: ["wx-server-sdk"],
+    minify: true,
     sourcemap: false,
     logLevel: "silent"
   });
@@ -45,16 +47,21 @@ export async function buildUploadArtifacts(miniappRoot = MINIAPP_ROOT) {
   await cp(path.join(sourceCloudRoot, "package-lock.json"), path.join(stagingCloudRoot, "package-lock.json"));
 }
 
-async function listClientTypeScriptEntries(directory) {
+async function listClientTypeScriptEntries(directory, rootDirectory = directory) {
   const entries = await readdir(directory, { withFileTypes: true });
   const files = [];
   for (const entry of entries) {
     const fullPath = path.join(directory, entry.name);
     if (entry.isDirectory()) {
-      files.push(...(await listClientTypeScriptEntries(fullPath)));
+      files.push(...(await listClientTypeScriptEntries(fullPath, rootDirectory)));
       continue;
     }
-    if (entry.name.endsWith(".ts") && !entry.name.endsWith(".d.ts") && !/\.(?:test|spec)\.ts$/i.test(entry.name)) {
+    const relativePath = path.relative(rootDirectory, fullPath);
+    const normalizedPath = relativePath.split(path.sep).join("/");
+    if (
+      normalizedPath === "app.ts" ||
+      /^(?:pages|components)\/([^/]+)\/\1\.ts$/.test(normalizedPath)
+    ) {
       files.push(fullPath);
     }
   }

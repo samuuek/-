@@ -1,7 +1,6 @@
 declare const wx: {
   cloud: {
-    DYNAMIC_CURRENT_ENV: unknown;
-    init(options: { env?: unknown; traceUser?: boolean }): void;
+    init(options: { traceUser?: boolean }): void;
     callFunction(options: { name: "api"; data: unknown }): Promise<{ result: unknown }>;
   };
   reLaunch(options: { url: string }): void;

@@ -15,16 +15,21 @@ import type {
 
 type DatabaseDocument = Record<string, unknown>;
 
+type CloudBaseQuery = {
+  orderBy(field: string, direction: "asc" | "desc"): CloudBaseQuery;
+  skip(count: number): CloudBaseQuery;
+  limit(count: number): CloudBaseQuery;
+  get(): Promise<{ data: unknown }>;
+  remove(): Promise<unknown>;
+};
+
 export type CloudBaseCollection = {
     doc(id: string): {
       get(): Promise<{ data: unknown }>;
       set(input: { data: DatabaseDocument }): Promise<unknown>;
       remove(): Promise<unknown>;
     };
-    where(query: DatabaseDocument): {
-      get(): Promise<{ data: unknown }>;
-      remove(): Promise<unknown>;
-    };
+    where(query: DatabaseDocument): CloudBaseQuery;
     add(input: { data: DatabaseDocument }): Promise<unknown>;
 };
 
@@ -123,7 +128,7 @@ export function createCloudBaseRepositories(dependencies: { database: CloudBaseD
           };
           reservations.push(reservation);
           await transaction.collection(RATE_STATES).doc(input.userId).set({
-            data: { userId: input.userId, reservations }
+            data: { userId: input.userId, reservations, updatedAt: now }
           });
           return reservation;
         });
@@ -147,16 +152,19 @@ export function createCloudBaseRepositories(dependencies: { database: CloudBaseD
             return current;
           }
 
+          const finishedAt = clock.now();
           const finished: FinishedSearchReservation = {
             ...current,
-            finishedAt: clock.now().toISOString(),
+            finishedAt: finishedAt.toISOString(),
             outcome: input.outcome,
             resultCount: input.resultCount,
             durationMs: input.durationMs,
             dataMode: "fixture"
           };
           state.reservations[index] = finished;
-          await transaction.collection(RATE_STATES).doc(userId).set({ data: state });
+          await transaction.collection(RATE_STATES).doc(userId).set({
+            data: { userId, reservations: state.reservations, updatedAt: finishedAt }
+          });
           return finished;
         });
       }
@@ -177,9 +185,15 @@ export function createCloudBaseRepositories(dependencies: { database: CloudBaseD
           throw new Error("Favorite persistence unavailable");
         }
       },
-      async listByUserId(userId: HashedUserId) {
-        const result = await database.collection(FAVORITES).where({ userId }).get();
-        return asDocuments(result.data).map((document) => parseFavorite(document, userId));
+      async listPageByUserId(input: { userId: HashedUserId; skip: number; limit: 11 }) {
+        const result = await database.collection(FAVORITES)
+          .where({ userId: input.userId })
+          .orderBy("savedAt", "desc")
+          .orderBy("id", "asc")
+          .skip(input.skip)
+          .limit(input.limit)
+          .get();
+        return asDocuments(result.data).map((document) => parseFavorite(document, input.userId));
       },
       async removeByUserIdAndVideo(input: { userId: HashedUserId; platform: FavoriteRecord["platform"]; contentId: string }) {
         await database.collection(FAVORITES).doc(favoriteDocumentId(input)).remove();
@@ -262,11 +276,17 @@ async function readRateState(database: CloudBaseTransaction, userId: HashedUserI
   const document = await getById(database, RATE_STATES, userId);
   if (!document) return { userId, reservations: [] as Array<SearchReservation | FinishedSearchReservation> };
   const record = stripId(document);
-  if (record.userId !== userId || !Array.isArray(record.reservations) || Object.keys(record).length !== 2) {
+  if (
+    record.userId !== userId ||
+    !Array.isArray(record.reservations) ||
+    !(record.updatedAt instanceof Date) ||
+    Number.isNaN(record.updatedAt.getTime()) ||
+    Object.keys(record).length !== 3
+  ) {
     throw new Error("Invalid search rate state");
   }
   const reservations = record.reservations.map((reservation) => parseReservation(reservation, userId));
-  return { userId, reservations };
+  return { userId, reservations, updatedAt: record.updatedAt };
 }
 
 function parseReservation(value: unknown, expectedUserId: HashedUserId): SearchReservation | FinishedSearchReservation {

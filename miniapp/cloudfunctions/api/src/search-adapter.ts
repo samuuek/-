@@ -9,7 +9,7 @@ export type SearchPage = z.infer<typeof searchPageSchema>;
 export type SearchAdapterRequest = {
   keyword: string;
   page: number;
-  pageSize: number;
+  pageSize: 10;
 };
 
 export interface SearchAdapter {

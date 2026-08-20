@@ -104,8 +104,11 @@ export class InMemoryFavoritesRepository implements FavoritesRepository {
     return input;
   }
 
-  async listByUserId(userId: HashedUserId) {
-    return [...this.favorites.values()].filter((favorite) => favorite.userId === userId);
+  async listPageByUserId(input: { userId: HashedUserId; skip: number; limit: 11 }) {
+    return [...this.favorites.values()]
+      .filter((favorite) => favorite.userId === input.userId)
+      .sort(compareFavoritesForList)
+      .slice(input.skip, input.skip + input.limit);
   }
 
   async removeByUserIdAndVideo(input: {
@@ -207,4 +210,9 @@ function createFavoriteKey(input: {
   contentId: FavoriteRecord["contentId"];
 }) {
   return `${input.userId}|${input.platform}|${input.contentId}`;
+}
+
+function compareFavoritesForList(left: FavoriteRecord, right: FavoriteRecord) {
+  const savedAtDifference = right.savedAt.localeCompare(left.savedAt);
+  return savedAtDifference === 0 ? left.id.localeCompare(right.id) : savedAtDifference;
 }
