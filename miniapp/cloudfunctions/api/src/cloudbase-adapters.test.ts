@@ -134,4 +134,26 @@ describe("CloudBase repositories", () => {
     await expect(database.runTransaction(async (transaction) => { await transaction.collection("rollback").doc("only-in-transaction").set({ data: { value: true } }); throw new Error("abort"); })).rejects.toThrow("abort");
     await expect(database.collection("rollback").doc("only-in-transaction").get()).rejects.toThrow(/does not exist/i);
   });
+
+  it("keeps the first finished reservation immutable across idempotent and conflicting finishes", async () => {
+    const database = new FakeDatabase();
+    const userId = hashWechatUser("openid-a", "pepper");
+    const repositories = createCloudBaseRepositories({ database, clock: new FakeClock(Date.parse("2026-08-20T00:00:00.000Z")) });
+    const reservation = await repositories.rateLimits.tryStart({ userId });
+    const first = await repositories.rateLimits.finish({ reservationId: reservation!.id, outcome: "succeeded", resultCount: 10, durationMs: 25, dataMode: "fixture" });
+    const storedAfterFirst = structuredClone((await database.collection("search_rate_states").doc(userId).get()).data);
+
+    await expect(repositories.rateLimits.finish({ reservationId: reservation!.id, outcome: "succeeded", resultCount: 10, durationMs: 25, dataMode: "fixture" })).resolves.toEqual(first);
+    expect((await database.collection("search_rate_states").doc(userId).get()).data).toEqual(storedAfterFirst);
+    await expect(repositories.rateLimits.finish({ reservationId: reservation!.id, outcome: "failed", resultCount: 0, durationMs: 25, dataMode: "fixture" })).rejects.toThrow(/already finished/i);
+    await expect(repositories.rateLimits.finish({ reservationId: reservation!.id, outcome: "succeeded", resultCount: 9, durationMs: 25, dataMode: "fixture" })).rejects.toThrow(/already finished/i);
+    expect((await database.collection("search_rate_states").doc(userId).get()).data).toEqual(storedAfterFirst);
+
+    const concurrent = await Promise.allSettled([
+      repositories.rateLimits.finish({ reservationId: reservation!.id, outcome: "succeeded", resultCount: 10, durationMs: 25, dataMode: "fixture" }),
+      repositories.rateLimits.finish({ reservationId: reservation!.id, outcome: "failed", resultCount: 0, durationMs: 25, dataMode: "fixture" })
+    ]);
+    expect(concurrent.map((result) => result.status)).toEqual(["fulfilled", "rejected"]);
+    expect((await database.collection("search_rate_states").doc(userId).get()).data).toEqual(storedAfterFirst);
+  });
 });

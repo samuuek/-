@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { createRequire } from "node:module";
 
@@ -68,6 +68,22 @@ describe("cloud function entry", () => {
     expect(existsSync(artifact)).toBe(true);
     const compiled = createRequire(resolve(miniappRoot, "package.json"))(artifact) as { main?: (event: unknown, context: unknown) => Promise<unknown> };
     expect(typeof compiled.main).toBe("function");
+    await expect(compiled.main!({ operation: "unknown", payload: {} }, {})).resolves.toMatchObject({ ok: false });
+  });
+
+  it("has the subpackage build emit the same clean-checkout root handler artifact", async () => {
+    const miniappRoot = resolve(process.cwd());
+    const packageRoot = resolve(miniappRoot, "cloudfunctions/api");
+    const artifact = resolve(packageRoot, "index.js");
+    rmSync(artifact, { force: true });
+    if (process.platform === "win32") {
+      execFileSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", "npm run build"], { cwd: packageRoot, stdio: "pipe" });
+    } else {
+      execFileSync("npm", ["run", "build"], { cwd: packageRoot, stdio: "pipe" });
+    }
+
+    expect(existsSync(artifact)).toBe(true);
+    const compiled = createRequire(resolve(packageRoot, "package.json"))(artifact) as { main?: (event: unknown, context: unknown) => Promise<unknown> };
     await expect(compiled.main!({ operation: "unknown", payload: {} }, {})).resolves.toMatchObject({ ok: false });
   });
 });
