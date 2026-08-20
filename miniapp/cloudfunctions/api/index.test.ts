@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { createRequire } from "node:module";
 
 import { createCloudFunctionMain } from "./index.js";
+import { SafeLogger } from "./src/safe-logger.js";
 
 describe("cloud function entry", () => {
   it("obtains the transient caller identity from the platform context and delegates the event", async () => {
@@ -30,5 +35,39 @@ describe("cloud function entry", () => {
       ok: false,
       error: { code: "SERVICE_UNAVAILABLE" }
     });
+  });
+
+  it("contains platform-context and router failures behind a fixed public response", async () => {
+    const contextFailure = createCloudFunctionMain({
+      getWXContext: () => { throw new Error("identity backend failure"); },
+      handle: async () => ({ ok: true })
+    });
+    const routerFailure = createCloudFunctionMain({
+      getWXContext: () => ({ OPENID: "platform-openid" }),
+      handle: async () => { throw new Error("database failure"); }
+    });
+    const loggerFailure = createCloudFunctionMain({
+      getWXContext: () => ({ OPENID: "platform-openid" }),
+      handle: async () => new SafeLogger({ async write() { throw new Error("log store failure"); } }).log({ event: "request_completed", count: 1 })
+    });
+
+    await expect(contextFailure({}, {})).resolves.toEqual({ ok: false, error: { code: "SERVICE_UNAVAILABLE" } });
+    await expect(routerFailure({}, {})).resolves.toEqual({ ok: false, error: { code: "SERVICE_UNAVAILABLE" } });
+    await expect(loggerFailure({}, {})).resolves.toEqual({ ok: false, error: { code: "SERVICE_UNAVAILABLE" } });
+  });
+
+  it("builds and invokes the CommonJS root cloud-function main handler", async () => {
+    const miniappRoot = resolve(process.cwd());
+    const artifact = resolve(miniappRoot, "cloudfunctions/api/index.js");
+    execFileSync(process.execPath, [
+      resolve(miniappRoot, "node_modules/esbuild/bin/esbuild"),
+      "cloudfunctions/api/index.ts", "--bundle", "--platform=node", "--format=cjs", "--target=node18",
+      "--outfile=cloudfunctions/api/index.js", "--external:wx-server-sdk"
+    ], { cwd: miniappRoot, stdio: "pipe" });
+
+    expect(existsSync(artifact)).toBe(true);
+    const compiled = createRequire(resolve(miniappRoot, "package.json"))(artifact) as { main?: (event: unknown, context: unknown) => Promise<unknown> };
+    expect(typeof compiled.main).toBe("function");
+    await expect(compiled.main!({ operation: "unknown", payload: {} }, {})).resolves.toMatchObject({ ok: false });
   });
 });

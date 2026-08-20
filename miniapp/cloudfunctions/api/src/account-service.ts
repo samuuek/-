@@ -14,7 +14,11 @@ type AccountServiceDependencies = {
 const REQUEST_CODE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
 export class AccountService {
-  constructor(private readonly dependencies: AccountServiceDependencies) {}
+  private readonly dependencies: AccountServiceDependencies;
+
+  constructor(dependencies: AccountServiceDependencies) {
+    this.dependencies = { ...dependencies, pepper: dependencies.pepper.trim() };
+  }
 
   async getStatus(openId: string): Promise<AccountStatus> {
     const pepper = this.dependencies.pepper.trim();

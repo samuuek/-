@@ -17,11 +17,15 @@ type CloudEntryDependencies = {
 
 export function createCloudFunctionMain(dependencies: CloudEntryDependencies) {
   return async function main(event: unknown, _context: unknown) {
-    const openId = dependencies.getWXContext().OPENID;
-    if (typeof openId !== "string" || openId.length === 0) {
+    try {
+      const openId = dependencies.getWXContext().OPENID;
+      if (typeof openId !== "string" || openId.length === 0) {
+        return { ok: false, error: { code: "SERVICE_UNAVAILABLE" } };
+      }
+      return await dependencies.handle(event, openId);
+    } catch {
       return { ok: false, error: { code: "SERVICE_UNAVAILABLE" } };
     }
-    return dependencies.handle(event, openId);
   };
 }
 
@@ -31,8 +35,8 @@ cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV as never });
 
 const database = cloud.database() as unknown as CloudBaseDatabase;
 const repositories = createCloudBaseRepositories({ database });
-const userPepper = process.env.WECHAT_USER_PEPPER ?? "";
-const keywordPepper = process.env.SEARCH_KEYWORD_PEPPER ?? "";
+const userPepper = (process.env.WECHAT_USER_PEPPER ?? "").trim();
+const keywordPepper = (process.env.SEARCH_KEYWORD_PEPPER ?? "").trim();
 const accounts = new AccountService({
   allowedUsers: repositories.allowedUsers,
   accessRequests: repositories.accessRequests,
@@ -57,7 +61,8 @@ const router = createCloudRouter({
   privacy: new PrivacyService({ favorites: repositories.favorites, searchEvents: repositories.searchEvents }),
   userPepper,
   keywordPepper,
-  logger: new SafeLogger()
+  serviceConfig: repositories.serviceConfig,
+  logger: new SafeLogger({ async write(record) { await repositories.securityLogs.save(record); } })
 });
 
 export const main = createCloudFunctionMain({

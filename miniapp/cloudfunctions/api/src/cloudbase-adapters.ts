@@ -9,13 +9,13 @@ import type {
   FinishedSearchReservation,
   SearchEventRecord,
   SearchReservation,
-  SearchReservationOutcome
+  SearchReservationOutcome,
+  SecurityLogRecord
 } from "./repositories.js";
 
 type DatabaseDocument = Record<string, unknown>;
 
-export type CloudBaseDatabase = {
-  collection(name: string): {
+export type CloudBaseCollection = {
     doc(id: string): {
       get(): Promise<{ data: unknown }>;
       set(input: { data: DatabaseDocument }): Promise<unknown>;
@@ -26,8 +26,14 @@ export type CloudBaseDatabase = {
       remove(): Promise<unknown>;
     };
     add(input: { data: DatabaseDocument }): Promise<unknown>;
-  };
-  runTransaction<T>(callback: (transaction: CloudBaseDatabase) => Promise<T>): Promise<T>;
+};
+
+export type CloudBaseTransaction = {
+  collection(name: string): CloudBaseCollection;
+};
+
+export type CloudBaseDatabase = CloudBaseTransaction & {
+  runTransaction<T>(callback: (transaction: CloudBaseTransaction) => Promise<T>): Promise<T>;
 };
 
 type Clock = { now(): Date };
@@ -37,6 +43,8 @@ const ALLOWED_USERS = "allowed_users";
 const FAVORITES = "favorites";
 const SEARCH_EVENTS = "search_events";
 const RATE_STATES = "search_rate_states";
+const SERVICE_CONFIG = "service_config";
+const SECURITY_LOGS = "security_logs";
 const TWO_SECONDS_MS = 2_000;
 const ONE_HOUR_MS = 3_600_000;
 const MAX_RESERVATIONS = 30;
@@ -72,11 +80,28 @@ export function createCloudBaseRepositories(dependencies: { database: CloudBaseD
     },
     searchEvents: {
       async save(input: SearchEventRecord) {
-        await database.collection(SEARCH_EVENTS).add({ data: { ...input } });
+        const createdAt = new Date(input.createdAt);
+        if (Number.isNaN(createdAt.getTime())) throw new Error("Invalid search event timestamp");
+        await database.collection(SEARCH_EVENTS).add({ data: { ...input, createdAt } });
         return input;
       },
       async clearByUserId(userId: HashedUserId) {
         await database.collection(SEARCH_EVENTS).where({ userId }).remove();
+      }
+    },
+    serviceConfig: {
+      async getRuntime() {
+        const document = await getById(database, SERVICE_CONFIG, "runtime");
+        if (!document) throw new Error("Missing runtime service configuration");
+        return parseRuntimeConfig(document);
+      }
+    },
+    securityLogs: {
+      async save(input: SecurityLogRecord) {
+        if (!(input.createdAt instanceof Date) || Number.isNaN(input.createdAt.getTime())) {
+          throw new Error("Invalid security log timestamp");
+        }
+        await database.collection(SECURITY_LOGS).add({ data: { ...input } });
       }
     },
     rateLimits: {
@@ -166,7 +191,7 @@ export function createCloudBaseRepositories(dependencies: { database: CloudBaseD
   };
 }
 
-async function getById(database: CloudBaseDatabase, collection: string, id: string) {
+async function getById(database: CloudBaseTransaction, collection: string, id: string) {
   try {
     const result = await database.collection(collection).doc(id).get();
     return firstDocument(result.data);
@@ -213,10 +238,27 @@ function parseFavorite(document: DatabaseDocument, expectedUserId: HashedUserId)
   const record = stripId(document);
   const { userId, ...favorite } = record;
   if (userId !== expectedUserId) throw new Error("Invalid favorite owner");
-  return { userId: expectedUserId, ...favoriteSchema.parse(favorite) };
+  const parsed = favoriteSchema.parse(favorite);
+  if (typeof document._id !== "string" || document._id !== favoriteDocumentId({ userId: expectedUserId, ...parsed })) {
+    throw new Error("Invalid favorite document identity");
+  }
+  return { userId: expectedUserId, ...parsed };
 }
 
-async function readRateState(database: CloudBaseDatabase, userId: HashedUserId) {
+function parseRuntimeConfig(document: DatabaseDocument) {
+  const record = stripId(document);
+  if (
+    Object.keys(record).length !== 3 ||
+    record.dataMode !== "fixture" ||
+    record.apiVersion !== "v1" ||
+    typeof record.searchEnabled !== "boolean"
+  ) {
+    throw new Error("Invalid runtime service configuration");
+  }
+  return { dataMode: "fixture" as const, apiVersion: "v1" as const, searchEnabled: record.searchEnabled };
+}
+
+async function readRateState(database: CloudBaseTransaction, userId: HashedUserId) {
   const document = await getById(database, RATE_STATES, userId);
   if (!document) return { userId, reservations: [] as Array<SearchReservation | FinishedSearchReservation> };
   const record = stripId(document);

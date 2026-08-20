@@ -38,6 +38,20 @@ export type SearchEventRecord = {
   createdAt: string;
 };
 
+export type RuntimeServiceConfig = {
+  dataMode: "fixture";
+  apiVersion: "v1";
+  searchEnabled: boolean;
+};
+
+export type SecurityLogRecord = {
+  event: "request_completed" | "request_rejected" | "internal_failure";
+  code?: "ACCESS_DENIED" | "INVALID_REQUEST" | "NOT_FOUND" | "RATE_LIMITED" | "SERVICE_UNAVAILABLE";
+  count?: number;
+  durationMs?: number;
+  createdAt: Date;
+};
+
 export type FavoriteRecord = Favorite & {
   userId: HashedUserId;
 };
@@ -54,6 +68,14 @@ export interface AccessRequestRepository {
 export interface SearchEventRepository {
   save(input: SearchEventRecord): Promise<SearchEventRecord>;
   clearByUserId(userId: HashedUserId): Promise<void>;
+}
+
+export interface ServiceConfigRepository {
+  getRuntime(): Promise<RuntimeServiceConfig>;
+}
+
+export interface SecurityLogRepository {
+  save(input: SecurityLogRecord): Promise<void>;
 }
 
 export interface SearchRateLimitRepository {

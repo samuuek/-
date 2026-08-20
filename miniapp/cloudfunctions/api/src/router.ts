@@ -6,6 +6,7 @@ import { hashWechatUser } from "./identity.js";
 import { PrivacyService } from "./privacy-service.js";
 import { SearchService } from "./search-service.js";
 import { SafeLogger } from "./safe-logger.js";
+import type { ServiceConfigRepository } from "./repositories.js";
 
 type CloudRouterDependencies = {
   accounts: AccountService;
@@ -14,6 +15,7 @@ type CloudRouterDependencies = {
   privacy: PrivacyService;
   userPepper: string;
   keywordPepper: string;
+  serviceConfig: ServiceConfigRepository;
   logger: SafeLogger;
 };
 
@@ -26,44 +28,46 @@ const PUBLIC_MESSAGES = {
 } as const;
 
 export function createCloudRouter(dependencies: CloudRouterDependencies) {
+  const userPepper = dependencies.userPepper;
+  const keywordPepper = dependencies.keywordPepper;
   return {
     async handle(event: unknown, openId: string): Promise<CloudResponse> {
       const startedAt = Date.now();
-      if (dependencies.userPepper.trim().length === 0 || dependencies.keywordPepper.trim().length === 0) {
-        return respond(dependencies.logger, "internal_failure", "SERVICE_UNAVAILABLE", startedAt);
-      }
-      const parsed = safeParseRequest(event);
-
-      if (!parsed) {
-        return respond(dependencies.logger, "request_rejected", "INVALID_REQUEST", startedAt);
-      }
-
       try {
+        if (userPepper.length === 0 || keywordPepper.length === 0) {
+          return await respond(dependencies.logger, "internal_failure", "SERVICE_UNAVAILABLE", startedAt);
+        }
+        const parsed = safeParseRequest(event);
+        if (!parsed) {
+          return await respond(dependencies.logger, "request_rejected", "INVALID_REQUEST", startedAt);
+        }
+        const config = await dependencies.serviceConfig.getRuntime();
         if (parsed.operation === "account/status") {
           const data = await dependencies.accounts.getStatus(openId);
-          return success(dependencies.logger, parsed.operation, data, startedAt);
+          return await success(dependencies.logger, parsed.operation, data, startedAt);
         }
 
         // Recheck approval immediately before every stateful or data-bearing operation.
         const status = await dependencies.accounts.getStatus(openId);
         if (!status.allowed) {
-          return respond(dependencies.logger, "request_rejected", "ACCESS_DENIED", startedAt);
+          return await respond(dependencies.logger, "request_rejected", "ACCESS_DENIED", startedAt);
         }
 
-        const userId = hashWechatUser(openId, dependencies.userPepper);
+        const userId = hashWechatUser(openId, userPepper);
         switch (parsed.operation) {
           case "search/videos":
-            return success(dependencies.logger, parsed.operation, await dependencies.search.search(userId, parsed.payload), startedAt);
+            if (!config.searchEnabled) return await respond(dependencies.logger, "request_rejected", "SERVICE_UNAVAILABLE", startedAt);
+            return await success(dependencies.logger, parsed.operation, await dependencies.search.search(userId, parsed.payload), startedAt);
           case "favorites/list":
-            return success(dependencies.logger, parsed.operation, await dependencies.favorites.list(userId, parsed.payload), startedAt);
+            return await success(dependencies.logger, parsed.operation, await dependencies.favorites.list(userId, parsed.payload), startedAt);
           case "favorites/add":
-            return success(dependencies.logger, parsed.operation, await dependencies.favorites.add(userId, parsed.payload), startedAt);
+            return await success(dependencies.logger, parsed.operation, await dependencies.favorites.add(userId, parsed.payload), startedAt);
           case "favorites/remove":
-            return success(dependencies.logger, parsed.operation, await dependencies.favorites.remove(userId, parsed.payload), startedAt);
+            return await success(dependencies.logger, parsed.operation, await dependencies.favorites.remove(userId, parsed.payload), startedAt);
           case "privacy/clear-searches":
-            return success(dependencies.logger, parsed.operation, await dependencies.privacy.clearSearches(userId), startedAt);
+            return await success(dependencies.logger, parsed.operation, await dependencies.privacy.clearSearches(userId), startedAt);
           case "privacy/clear-favorites":
-            return success(dependencies.logger, parsed.operation, await dependencies.privacy.clearFavorites(userId), startedAt);
+            return await success(dependencies.logger, parsed.operation, await dependencies.privacy.clearFavorites(userId), startedAt);
         }
       } catch (error) {
         const code = publicErrorCode(error);
@@ -81,24 +85,24 @@ function safeParseRequest(event: unknown) {
   }
 }
 
-function success(
+async function success(
   logger: SafeLogger,
   operation: Extract<CloudResponse, { ok: true }> ["operation"],
   data: Extract<CloudResponse, { ok: true }> ["data"],
   startedAt: number
 ) {
   const response = cloudResponseSchema.parse({ ok: true, operation, data });
-  logger.log({ event: "request_completed", count: 1, durationMs: Date.now() - startedAt });
+  await logger.log({ event: "request_completed", count: 1, durationMs: Date.now() - startedAt });
   return response;
 }
 
-function respond(
+async function respond(
   logger: SafeLogger,
   event: "request_rejected" | "internal_failure",
   code: keyof typeof PUBLIC_MESSAGES,
   startedAt: number
-): CloudResponse {
-  logger.log({ event, code, durationMs: Date.now() - startedAt });
+): Promise<CloudResponse> {
+  await logger.log({ event, code, durationMs: Date.now() - startedAt });
   return { ok: false, error: { code, message: PUBLIC_MESSAGES[code] } };
 }
 
