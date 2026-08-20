@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { CloudRequest } from "../../../shared/contracts.js";
 import type { Favorite } from "../../../shared/domain.js";
 
-import { createFavoritesPageModel } from "./favorites.js";
+import { createFavoritesPageModel, favoritesPageDefinition } from "./favorites.js";
 
 type Deferred<T> = {
   promise: Promise<T>;
@@ -198,5 +198,100 @@ describe("createFavoritesPageModel", () => {
 
     expect(model.getSnapshot().items.map((item) => item.contentId)).toEqual(["fixture-new"]);
     expect(updates).toHaveLength(updatesBeforeUnload);
+  });
+
+  it.each([
+    ["A then B", ["fixture-01", "fixture-02"]],
+    ["B then A", ["fixture-02", "fixture-01"]]
+  ])("restores concurrent failed removals in stable original order when %s fails", async (_name, failures) => {
+    const pending = new Map([
+      ["fixture-01", deferred<{ result: unknown }>()],
+      ["fixture-02", deferred<{ result: unknown }>()]
+    ]);
+    const model = createFavoritesPageModel({
+      cloud: cloud(async (request) => {
+        if (request.operation === "favorites/list") {
+          return favoritesResponse([
+            favorite("favorite-a", "fixture-01"),
+            favorite("favorite-b", "fixture-02"),
+            favorite("favorite-c", "fixture-03")
+          ], 1, false);
+        }
+        if (request.operation !== "favorites/remove") {
+          throw new Error("unexpected operation");
+        }
+        return pending.get(request.payload.contentId)!.promise;
+      }),
+      setData: () => undefined
+    });
+
+    await model.load();
+    const removeA = model.remove("favorite-a");
+    const removeB = model.remove("favorite-b");
+    expect(model.getSnapshot().items.map((item) => item.id)).toEqual(["favorite-c"]);
+
+    for (const contentId of failures) {
+      pending.get(contentId)!.reject(new Error(`failed ${contentId}`));
+      await (contentId === "fixture-01" ? expect(removeA).rejects : expect(removeB).rejects)
+        .toMatchObject({ code: "SERVICE_UNAVAILABLE" });
+    }
+
+    expect(model.getSnapshot().items.map((item) => item.id)).toEqual([
+      "favorite-a",
+      "favorite-b",
+      "favorite-c"
+    ]);
+  });
+
+  it("does not revive a successful removal when another old removal fails", async () => {
+    const pendingA = deferred<{ result: unknown }>();
+    const pendingB = deferred<{ result: unknown }>();
+    const model = createFavoritesPageModel({
+      cloud: cloud(async (request) => {
+        if (request.operation === "favorites/list") {
+          return favoritesResponse([
+            favorite("favorite-a", "fixture-01"),
+            favorite("favorite-b", "fixture-02"),
+            favorite("favorite-c", "fixture-03")
+          ], 1, false);
+        }
+        if (request.operation !== "favorites/remove") {
+          throw new Error("unexpected operation");
+        }
+        return request.payload.contentId === "fixture-01" ? pendingA.promise : pendingB.promise;
+      }),
+      setData: () => undefined
+    });
+
+    await model.load();
+    const removeA = model.remove("favorite-a");
+    const removeB = model.remove("favorite-b");
+    pendingA.resolve(removeResponse());
+    await removeA;
+    pendingB.reject(new Error("B failed after A succeeded"));
+    await expect(removeB).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
+
+    expect(model.getSnapshot().items.map((item) => item.id)).toEqual(["favorite-b", "favorite-c"]);
+  });
+
+  it("turns an allowlist rejection into a rejected load promise and a fixed safe view state", async () => {
+    const model = createFavoritesPageModel({
+      cloud: cloud(async () => favoritesResponse([], 1, false)),
+      setData: () => undefined,
+      isAllowed: () => false
+    });
+
+    await expect(model.load()).rejects.toMatchObject({ code: "ACCESS_DENIED" });
+    expect(model.getSnapshot()).toMatchObject({ isLoading: false, errorCode: "ACCESS_DENIED" });
+  });
+
+  it("does not throw from onShow when access has been removed", () => {
+    const model = createFavoritesPageModel({
+      cloud: cloud(async () => favoritesResponse([], 1, false)),
+      setData: () => undefined,
+      isAllowed: () => false
+    });
+
+    expect(() => favoritesPageDefinition.onShow.call({ __model: model })).not.toThrow();
   });
 });

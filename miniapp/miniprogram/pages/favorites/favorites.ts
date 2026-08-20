@@ -23,6 +23,11 @@ type FavoritesPageModelDependencies = {
   isAllowed?(): boolean;
 };
 
+type RemovalOverlay = {
+  contentId: string;
+  state: "pending" | "succeeded";
+};
+
 function initialSnapshot(): FavoritesPageData {
   return {
     items: [],
@@ -51,9 +56,11 @@ export function createFavoritesPageModel(dependencies: FavoritesPageModelDepende
   let latestGeneration = 0;
   let currentPage = 0;
   let snapshot = initialSnapshot();
+  let baseItems: Favorite[] = [];
   let activeLoad: Promise<void> | null = null;
   let activeNextPageLoad: Promise<void> | null = null;
   const activeRemovals = new Map<string, Promise<void>>();
+  const removalOverlays = new Map<string, RemovalOverlay>();
 
   function render(nextSnapshot: FavoritesPageData) {
     if (!active) {
@@ -72,6 +79,22 @@ export function createFavoritesPageModel(dependencies: FavoritesPageModelDepende
     }
   }
 
+  function visibleItems() {
+    return baseItems.filter((item) => removalOverlays.get(item.id)?.contentId !== item.contentId);
+  }
+
+  function rejectSafely(error: unknown, update: Partial<FavoritesPageData> = {}) {
+    const clientError = toClientError(error);
+    if (active) {
+      render({
+        ...snapshot,
+        ...update,
+        errorCode: clientError.code
+      });
+    }
+    return Promise.reject(clientError);
+  }
+
   async function requestPage(page: number) {
     return callCloud<FavoritesResponse>(dependencies.cloud, {
       operation: "favorites/list",
@@ -83,7 +106,11 @@ export function createFavoritesPageModel(dependencies: FavoritesPageModelDepende
     if (activeLoad) {
       return activeLoad;
     }
-    ensureActiveAndAllowed();
+    try {
+      ensureActiveAndAllowed();
+    } catch (error) {
+      return rejectSafely(error, { isLoading: false, isLoadingNextPage: false });
+    }
     const generation = latestGeneration + 1;
     latestGeneration = generation;
     render({ ...snapshot, isLoading: true, isLoadingNextPage: false, errorCode: null });
@@ -92,8 +119,9 @@ export function createFavoritesPageModel(dependencies: FavoritesPageModelDepende
       .then((response) => {
         if (active && generation === latestGeneration) {
           currentPage = response.page;
+          baseItems = mergeFavorites([], response.items);
           render({
-            items: mergeFavorites([], response.items),
+            items: visibleItems(),
             hasMore: response.hasMore,
             isLoading: false,
             isLoadingNextPage: false,
@@ -124,7 +152,11 @@ export function createFavoritesPageModel(dependencies: FavoritesPageModelDepende
     if (snapshot.isLoading || !snapshot.hasMore) {
       return Promise.reject(new CloudClientError("INVALID_REQUEST"));
     }
-    ensureActiveAndAllowed();
+    try {
+      ensureActiveAndAllowed();
+    } catch (error) {
+      return rejectSafely(error, { isLoadingNextPage: false });
+    }
     const generation = latestGeneration;
     const page = currentPage + 1;
     render({ ...snapshot, isLoadingNextPage: true, errorCode: null });
@@ -133,9 +165,10 @@ export function createFavoritesPageModel(dependencies: FavoritesPageModelDepende
       .then((response) => {
         if (active && generation === latestGeneration) {
           currentPage = response.page;
+          baseItems = mergeFavorites(baseItems, response.items);
           render({
             ...snapshot,
-            items: mergeFavorites(snapshot.items, response.items),
+            items: visibleItems(),
             hasMore: response.hasMore,
             isLoadingNextPage: false,
             errorCode: null
@@ -163,26 +196,36 @@ export function createFavoritesPageModel(dependencies: FavoritesPageModelDepende
     if (existingRequest) {
       return existingRequest;
     }
-    ensureActiveAndAllowed();
+    try {
+      ensureActiveAndAllowed();
+    } catch (error) {
+      return rejectSafely(error);
+    }
     const index = snapshot.items.findIndex((item) => item.id === favoriteId);
     if (index < 0) {
       return Promise.reject(new CloudClientError("NOT_FOUND"));
     }
     const removed = snapshot.items[index]!;
-    const generation = latestGeneration;
-    render({ ...snapshot, items: snapshot.items.filter((item) => item.id !== favoriteId), errorCode: null });
+    const overlay: RemovalOverlay = { contentId: removed.contentId, state: "pending" };
+    removalOverlays.set(favoriteId, overlay);
+    render({ ...snapshot, items: visibleItems(), errorCode: null });
 
     const pending = callCloud(dependencies.cloud, {
       operation: "favorites/remove" as const,
       payload: { platform: removed.platform, contentId: removed.contentId }
     })
-      .then(() => undefined)
+      .then(() => {
+        if (removalOverlays.get(favoriteId) === overlay) {
+          overlay.state = "succeeded";
+        }
+      })
       .catch((error: unknown) => {
         const clientError = toClientError(error);
-        if (active && generation === latestGeneration && !snapshot.items.some((item) => item.id === removed.id)) {
-          const restored = [...snapshot.items];
-          restored.splice(index, 0, removed);
-          render({ ...snapshot, items: restored, errorCode: clientError.code });
+        if (removalOverlays.get(favoriteId) === overlay) {
+          removalOverlays.delete(favoriteId);
+          if (active) {
+            render({ ...snapshot, items: visibleItems(), errorCode: clientError.code });
+          }
         }
         throw clientError;
       })
