@@ -1,0 +1,20 @@
+{
+  "name": "video-inspiration-radar-miniapp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "esbuild shared/domain.ts shared/contracts.ts --bundle --platform=node --format=esm --outdir=dist/shared"
+  },
+  "dependencies": {
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "^26.2.0",
+    "esbuild": "^0.25.9",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.10"
+  }
+}

@@ -11,3 +11,6 @@ playwright-report/
 *.sqlite-shm
 *.sqlite-wal
 .env
+miniapp/miniprogram_npm/
+miniapp/project.private.config.json
+miniapp/project.local.config.json
