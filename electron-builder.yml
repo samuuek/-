@@ -23,7 +23,7 @@ files:
   - "!node_modules/**/*.{test,spec}.*"
   - package.json
 extraMetadata:
-  main: dist/electron/main-production.js
+  main: dist/electron/main-production-bootstrap.js
 asar: true
 npmRebuild: false
 electronDist: node_modules/electron/dist

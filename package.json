@@ -2,7 +2,7 @@
   "name": "video-inspiration-radar",
   "version": "0.1.0",
   "private": true,
-  "main": "dist/electron/main.js",
+  "main": "dist/electron/main-bootstrap.js",
   "scripts": {
     "dev": "npm run build:test && concurrently -k \"vite\" \"wait-on http://localhost:5173 && electron .\"",
     "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.production.json && node scripts/copy-electron-assets.mjs && set VITE_CONFIG_NATIVE_IGNORE_WARNING=true&& vite build",

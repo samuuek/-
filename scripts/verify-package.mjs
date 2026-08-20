@@ -49,6 +49,7 @@ requireFile(nativeDatabaseModule, "Unpacked native database module");
 const asarEntryPaths = new Map(listPackage(asarPath).map((entry) => [entry.replaceAll("\\", "/"), entry]));
 const asarEntries = new Set(asarEntryPaths.keys());
 for (const requiredEntry of [
+  "/dist/electron/main-production-bootstrap.js",
   "/dist/electron/main-production.js",
   "/dist/electron/main-runtime.js",
   "/dist/electron/preload.js",

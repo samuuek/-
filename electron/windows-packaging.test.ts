@@ -21,7 +21,7 @@ describe("Windows packaging configuration", () => {
     expect(configuration).toMatch(/^npmRebuild:\s*false/m);
     expect(configuration).toMatch(/^electronDist:\s*node_modules\/electron\/dist/m);
     expect(configuration).toContain('- "!dist/e2e/**/*"');
-    expect(configuration).toMatch(/extraMetadata:[\s\S]*main:\s*dist\/electron\/main-production\.js/);
+    expect(configuration).toMatch(/extraMetadata:[\s\S]*main:\s*dist\/electron\/main-production-bootstrap\.js/);
     for (const excluded of ["*.test.js", "*.spec.js", "fixtures", "*.map", "mock-"]) {
       expect(configuration, `release config must exclude ${excluded}`).toContain(excluded);
     }

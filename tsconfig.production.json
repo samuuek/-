@@ -1,6 +1,7 @@
 {
   "extends": "./tsconfig.json",
   "include": [
+    "electron/main-production-bootstrap.ts",
     "electron/main-production.ts",
     "electron/preload.ts"
   ],

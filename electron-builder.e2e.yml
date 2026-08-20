@@ -8,7 +8,7 @@ files:
   - "!dist/**/*.map"
   - package.json
 extraMetadata:
-  main: dist/electron/main.js
+  main: dist/electron/main-bootstrap.js
 win:
   target:
     - target: dir

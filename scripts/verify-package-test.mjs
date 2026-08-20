@@ -16,6 +16,7 @@ for (const [filePath, label] of [[executable, "E2E-only executable"], [asarPath,
 }
 const entryPaths = new Map(listPackage(asarPath).map((entry) => [entry.replaceAll("\\", "/"), entry]));
 const entries = new Set(entryPaths.keys());
+if (!entries.has("/dist/electron/main-bootstrap.js")) throw new Error("E2E-only package has no bootstrap entry");
 if (!entries.has("/dist/electron/main.js")) throw new Error("E2E-only package has no test entry");
 const main = extractFile(asarPath, entryPaths.get("/dist/electron/main.js").slice(1)).toString("utf8");
 if (!/--mock-connectors|RADAR_PACKAGED_E2E/.test(main)) throw new Error("E2E-only package is not explicitly marked");
