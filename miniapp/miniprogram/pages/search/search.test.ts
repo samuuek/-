@@ -4,7 +4,7 @@ import type { CloudRequest } from "../../../shared/contracts.js";
 import type { NormalizedVideo } from "../../../shared/domain.js";
 
 import { isOfficialContentUrl } from "../../components/video-card/video-card.js";
-import { createSearchPageModel, resolveOfficialNavigationUrl } from "./search.js";
+import { createSearchPageModel, resolveOfficialNavigationUrl, searchPageDefinition } from "./search.js";
 
 type Deferred<T> = {
   promise: Promise<T>;
@@ -114,7 +114,7 @@ describe("createSearchPageModel", () => {
   it("appends a later page without duplicate content IDs", async () => {
     const pages = [
       successfulSearchResponse([video("fixture-01"), video("fixture-02")], 1, true),
-      successfulSearchResponse([video("fixture-02"), video("fixture-11")], 2, false)
+      successfulSearchResponse([video("fixture-02"), video("fixture-11"), video("fixture-11")], 2, false)
     ];
     const model = createSearchPageModel({
       cloud: createCloud(async () => pages.shift()!),
@@ -168,6 +168,105 @@ describe("createSearchPageModel", () => {
     expect(model.getSnapshot().items[0]?.isFavorite).toBe(true);
     await expect(favorite).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
     expect(model.getSnapshot().items[0]?.isFavorite).toBe(false);
+  });
+
+  it("does not let an old failed favorite overwrite a newer search result", async () => {
+    const favoriteWrite = createDeferred<{ result: unknown }>();
+    const original = video("fixture-01");
+    const refreshed = { ...video("fixture-01"), title: "更新后的搜索结果" };
+    let searchCount = 0;
+    const model = createSearchPageModel({
+      cloud: createCloud(async (request) => {
+        if (request.operation === "favorites/add") {
+          return favoriteWrite.promise;
+        }
+        searchCount += 1;
+        return successfulSearchResponse(searchCount === 1 ? [original] : [refreshed], 1, false);
+      }),
+      setData: () => undefined
+    });
+
+    await model.search("初始搜索");
+    const favorite = model.favorite(original.contentId);
+    await model.search("更新搜索");
+    favoriteWrite.reject(new Error("late favorite failure"));
+    await expect(favorite).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
+
+    expect(model.getSnapshot()).toMatchObject({
+      keyword: "更新搜索",
+      errorCode: null,
+      items: [expect.objectContaining({ title: "更新后的搜索结果", isFavorite: false })]
+    });
+  });
+
+  it("does not let an old successful favorite overwrite a newer search result", async () => {
+    const favoriteWrite = createDeferred<{ result: unknown }>();
+    const original = video("fixture-01");
+    const refreshed = { ...video("fixture-01"), title: "更新后的搜索结果" };
+    let searchCount = 0;
+    const model = createSearchPageModel({
+      cloud: createCloud(async (request) => {
+        if (request.operation === "favorites/add") {
+          return favoriteWrite.promise;
+        }
+        searchCount += 1;
+        return successfulSearchResponse(searchCount === 1 ? [original] : [refreshed], 1, false);
+      }),
+      setData: () => undefined
+    });
+
+    await model.search("初始搜索");
+    const favorite = model.favorite(original.contentId);
+    await model.search("更新搜索");
+    favoriteWrite.resolve(successfulFavoriteResponse(original));
+    await favorite;
+
+    expect(model.getSnapshot()).toMatchObject({
+      keyword: "更新搜索",
+      errorCode: null,
+      items: [expect.objectContaining({ title: "更新后的搜索结果", isFavorite: false })]
+    });
+  });
+
+  it("does not render pending search or favorite completions after page unload", async () => {
+    const searchRequest = createDeferred<{ result: unknown }>();
+    const favoriteWrite = createDeferred<{ result: unknown }>();
+    const updates: unknown[] = [];
+    let call = 0;
+    const model = createSearchPageModel({
+      cloud: createCloud(async (request) => {
+        if (request.operation === "favorites/add") {
+          return favoriteWrite.promise;
+        }
+        call += 1;
+        return call === 1 ? searchRequest.promise : successfulSearchResponse([video("fixture-01")], 1, false);
+      }),
+      setData: (update) => updates.push(update)
+    });
+
+    const pendingSearch = model.search("等待的搜索");
+    const updateCountBeforeUnload = updates.length;
+    searchPageDefinition.onUnload.call({ __model: model });
+    searchRequest.resolve(successfulSearchResponse([video("fixture-late")], 1, false));
+    await pendingSearch;
+    expect(updates).toHaveLength(updateCountBeforeUnload);
+
+    const active = createSearchPageModel({
+      cloud: createCloud(async (request) => {
+        if (request.operation === "favorites/add") {
+          return favoriteWrite.promise;
+        }
+        return successfulSearchResponse([video("fixture-01")], 1, false);
+      }),
+      setData: (update) => updates.push(update)
+    });
+    await active.search("可收藏结果");
+    const pendingFavorite = active.favorite("fixture-01");
+    const updateCountBeforeFavoriteUnload = updates.length;
+    searchPageDefinition.onUnload.call({ __model: active });
+    favoriteWrite.reject(new Error("late favorite failure"));
+    await expect(pendingFavorite).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
+    expect(updates).toHaveLength(updateCountBeforeFavoriteUnload);
   });
 
   it("blocks blank searches and duplicate in-flight submissions", async () => {

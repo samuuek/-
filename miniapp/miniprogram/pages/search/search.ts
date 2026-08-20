@@ -58,9 +58,14 @@ function toCard(video: NormalizedVideo, isFavorite = false): SearchCard {
 
 function mergeCards(current: SearchCard[], next: NormalizedVideo[]) {
   const seen = new Set(current.map((item) => item.contentId));
-  const appended = next
-    .filter((item) => !seen.has(item.contentId))
-    .map((item) => toCard(item));
+  const appended: SearchCard[] = [];
+  for (const item of next) {
+    if (seen.has(item.contentId)) {
+      continue;
+    }
+    seen.add(item.contentId);
+    appended.push(toCard(item));
+  }
   return [...current, ...appended];
 }
 
@@ -80,10 +85,20 @@ export function createSearchPageModel(dependencies: SearchPageModelDependencies)
   let latestGeneration = 0;
   let currentPage = 0;
   let snapshot = initialSnapshot();
+  let active = true;
 
   function render(nextSnapshot: SearchPageData) {
+    if (!active) {
+      return;
+    }
     snapshot = nextSnapshot;
     dependencies.setData(snapshot);
+  }
+
+  function ensureActive() {
+    if (!active) {
+      throw new CloudClientError("SERVICE_UNAVAILABLE");
+    }
   }
 
   function ensureAllowed() {
@@ -103,11 +118,16 @@ export function createSearchPageModel(dependencies: SearchPageModelDependencies)
     getSnapshot() {
       return snapshot;
     },
+    dispose() {
+      active = false;
+      latestGeneration += 1;
+    },
     async search(rawKeyword: string) {
       const keyword = rawKeyword.trim();
       if (!keyword || (snapshot.isSearching && snapshot.keyword === keyword)) {
         throw new CloudClientError("INVALID_REQUEST");
       }
+      ensureActive();
       ensureAllowed();
 
       const generation = latestGeneration + 1;
@@ -116,7 +136,7 @@ export function createSearchPageModel(dependencies: SearchPageModelDependencies)
 
       try {
         const response = await request(keyword, 1);
-        if (generation !== latestGeneration) {
+        if (!active || generation !== latestGeneration) {
           return;
         }
         render({
@@ -132,7 +152,7 @@ export function createSearchPageModel(dependencies: SearchPageModelDependencies)
         currentPage = response.page;
       } catch (error) {
         const clientError = toClientError(error);
-        if (generation === latestGeneration) {
+        if (active && generation === latestGeneration) {
           render({ ...snapshot, isSearching: false, errorCode: clientError.code });
         }
         throw clientError;
@@ -142,6 +162,7 @@ export function createSearchPageModel(dependencies: SearchPageModelDependencies)
       if (snapshot.isSearching || snapshot.isLoadingNextPage || !snapshot.hasMore || !snapshot.keyword) {
         throw new CloudClientError("INVALID_REQUEST");
       }
+      ensureActive();
       ensureAllowed();
 
       const generation = latestGeneration;
@@ -150,7 +171,7 @@ export function createSearchPageModel(dependencies: SearchPageModelDependencies)
 
       try {
         const response = await request(snapshot.keyword, nextPage);
-        if (generation !== latestGeneration) {
+        if (!active || generation !== latestGeneration) {
           return;
         }
         render({
@@ -165,7 +186,7 @@ export function createSearchPageModel(dependencies: SearchPageModelDependencies)
         currentPage = response.page;
       } catch (error) {
         const clientError = toClientError(error);
-        if (generation === latestGeneration) {
+        if (active && generation === latestGeneration) {
           render({ ...snapshot, isLoadingNextPage: false, errorCode: clientError.code });
         }
         throw clientError;
@@ -176,8 +197,11 @@ export function createSearchPageModel(dependencies: SearchPageModelDependencies)
       if (index < 0 || snapshot.items[index]?.isFavorite) {
         throw new CloudClientError("INVALID_REQUEST");
       }
+      ensureActive();
       ensureAllowed();
 
+      const searchGeneration = latestGeneration;
+      const resultsSnapshotAtStart = snapshot;
       const original = snapshot.items[index]!;
       const { isFavorite: _isFavorite, canOpenOfficialUrl: _canOpenOfficialUrl, ...video } = original;
       const optimisticItems = snapshot.items.map((item) =>
@@ -192,10 +216,15 @@ export function createSearchPageModel(dependencies: SearchPageModelDependencies)
         });
       } catch (error) {
         const clientError = toClientError(error);
+        if (!active || searchGeneration !== latestGeneration) {
+          throw clientError;
+        }
         render({
           ...snapshot,
           items: snapshot.items.map((item) =>
-            item.contentId === contentId ? { ...item, isFavorite: false } : item
+            item.contentId === contentId && resultsSnapshotAtStart.items[index]?.contentId === contentId
+              ? { ...item, isFavorite: false }
+              : item
           ),
           errorCode: clientError.code
         });
@@ -211,7 +240,7 @@ type SearchPageInstance = {
   __model?: ReturnType<typeof createSearchPageModel>;
 };
 
-const searchPageDefinition = {
+export const searchPageDefinition = {
   data: initialSnapshot(),
   onLoad() {
     const app = getApp<{ globalData: AppGlobalData }>();
@@ -221,6 +250,11 @@ const searchPageDefinition = {
       setData: (update) => page.setData(update),
       isAllowed: () => app.globalData.sessionStore.getSnapshot().accountStatus?.allowed === true
     });
+  },
+  onUnload() {
+    const page = this as unknown as SearchPageInstance;
+    page.__model?.dispose();
+    page.__model = undefined;
   },
   onKeywordInput(event: { detail: { value: string } }) {
     const page = this as unknown as SearchPageInstance;
