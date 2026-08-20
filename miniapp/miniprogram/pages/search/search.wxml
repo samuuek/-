@@ -1,0 +1,24 @@
+<view class="search-page">
+  <view class="search-bar">
+    <input class="keyword-input" value="{{keyword}}" placeholder="输入关键词，例如：夏日穿搭" bindinput="onKeywordInput" confirm-type="search" bindconfirm="onSearchTap" />
+    <button class="search-button" type="primary" bindtap="onSearchTap" disabled="{{isSearching || !keyword}}">搜索</button>
+  </view>
+
+  <view wx:if="{{banner}}" class="fixture-banner">{{banner}}</view>
+  <view wx:if="{{errorCode}}" class="error-panel">服务暂时不可用，请稍后重试。</view>
+
+  <view class="results">
+    <video-card
+      wx:for="{{items}}"
+      wx:key="contentId"
+      video="{{item}}"
+      is-favorite="{{item.isFavorite}}"
+      can-open-official-url="{{item.canOpenOfficialUrl}}"
+      bind:favorite="onFavorite"
+      bind:official="onOfficial"
+    />
+  </view>
+
+  <view wx:if="{{!isSearching && items.length === 0 && keyword}}" class="empty-state">暂无匹配内容</view>
+  <button wx:if="{{hasMore}}" class="load-more" bindtap="onLoadNextPageTap" loading="{{isLoadingNextPage}}" disabled="{{isLoadingNextPage}}">继续加载</button>
+</view>

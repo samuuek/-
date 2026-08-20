@@ -1,0 +1,8 @@
+.video-card { display: flex; gap: 20rpx; padding: 24rpx; background: #fff; border-radius: 20rpx; box-shadow: 0 8rpx 24rpx rgba(41, 36, 33, 0.08); }
+.cover { width: 180rpx; height: 180rpx; border-radius: 12rpx; background: #eee7df; flex-shrink: 0; }
+.content { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 10rpx; }
+.title { color: #1e1b18; font-size: 30rpx; font-weight: 600; }
+.author, .metrics { color: #766e66; font-size: 24rpx; }
+.actions { display: flex; align-items: center; gap: 16rpx; margin-top: 8rpx; }
+.favorite, .official { margin: 0; font-size: 23rpx; }
+.fixture-note { color: #9a5a19; font-size: 23rpx; }

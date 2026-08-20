@@ -1,0 +1,15 @@
+<view class="video-card">
+  <image class="cover" src="{{video.coverUrl}}" mode="aspectFill" />
+  <view class="content">
+    <text class="title">{{video.title}}</text>
+    <text class="author">{{video.authorName}}</text>
+    <text wx:if="{{video.metrics.likeCount !== undefined}}" class="metrics">点赞 {{video.metrics.likeCount}}</text>
+    <view class="actions">
+      <button class="favorite" size="mini" bindtap="onFavoriteTap">
+        {{isFavorite ? "已收藏" : "收藏"}}
+      </button>
+      <button wx:if="{{canOpenOfficialUrl}}" class="official" size="mini" bindtap="onOfficialTap">查看官方内容</button>
+      <text wx:else class="fixture-note">测试数据无官方链接</text>
+    </view>
+  </view>
+</view>

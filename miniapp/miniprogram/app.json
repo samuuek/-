@@ -1,5 +1,5 @@
 {
-  "pages": ["pages/access/access"],
+  "pages": ["pages/access/access", "pages/search/search"],
   "window": {
     "navigationBarTitleText": "视频灵感雷达",
     "navigationBarBackgroundColor": "#f6efe6",

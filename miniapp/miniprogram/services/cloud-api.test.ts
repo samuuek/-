@@ -95,4 +95,21 @@ describe("callCloud", () => {
       })
     ).resolves.toEqual(status);
   });
+
+  it("rejects a structurally valid response for the wrong operation", async () => {
+    const api = createCloudAdapter(async () => ({
+      result: {
+        ok: true,
+        operation: "favorites/list",
+        data: { items: [], page: 1, hasMore: false }
+      }
+    }));
+
+    await expect(
+      callCloud<AccountStatus>(api, {
+        operation: "account/status",
+        payload: {}
+      })
+    ).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
+  });
 });

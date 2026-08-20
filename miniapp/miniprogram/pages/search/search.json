@@ -1,0 +1,6 @@
+{
+  "navigationBarTitleText": "搜索视频",
+  "usingComponents": {
+    "video-card": "/components/video-card/video-card"
+  }
+}

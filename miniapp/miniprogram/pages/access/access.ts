@@ -1,7 +1,7 @@
 import type { AppGlobalData } from "../../app.js";
 import type { SessionSnapshot, SessionStore } from "../../state/session.js";
 
-const SEARCH_PAGE_ROUTE: string | null = null;
+const SEARCH_PAGE_ROUTE = "/pages/search/search";
 
 type AccessPageData = {
   phase: "loading" | "pending" | "error" | "allowed";
@@ -105,7 +105,7 @@ function resolveViewData(
     return {
       phase: "allowed",
       title: "访问已开通",
-      message: "搜索页会在下一任务接入，这里先保留授权通过的跳转挂钩。",
+      message: "正在进入视频搜索。",
       requestCode: "",
       showRetry: false
     };
@@ -131,7 +131,7 @@ function navigateToSearch() {
   return true;
 }
 
-Page({
+const accessPageDefinition = {
   data: createInitialData(),
   onLoad() {
     const app = getApp<{ globalData: AppGlobalData }>();
@@ -152,4 +152,8 @@ Page({
     const page = this as unknown as AccessPageInstance;
     page.__model?.retry();
   }
-});
+};
+
+if (typeof Page !== "undefined") {
+  Page(accessPageDefinition);
+}
