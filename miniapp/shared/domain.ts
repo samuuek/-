@@ -13,7 +13,7 @@ const nonEmptyTrimmedString = (maxLength: number) =>
 const isoDatetimeSchema = z.string().datetime({ offset: true });
 const nonNegativeInteger = z.number().int().min(0);
 
-export const dataModeSchema = z.enum(["fixture", "douyin-official"]);
+export const dataModeSchema = z.literal("fixture");
 
 export const normalizedVideoMetricsSchema = z
   .strictObject({
