@@ -92,16 +92,15 @@ export class InMemorySearchEventRepository implements SearchEventRepository {
 export class InMemoryFavoritesRepository implements FavoritesRepository {
   private readonly favorites = new Map<string, FavoriteRecord>();
 
-  async findByUserIdAndVideo(input: {
-    userId: HashedUserId;
-    platform: FavoriteRecord["platform"];
-    contentId: FavoriteRecord["contentId"];
-  }) {
-    return this.favorites.get(createFavoriteKey(input)) ?? null;
-  }
+  async insertOrGet(input: FavoriteRecord) {
+    const key = createFavoriteKey(input);
+    const existing = this.favorites.get(key);
 
-  async save(input: FavoriteRecord) {
-    this.favorites.set(createFavoriteKey(input), input);
+    if (existing) {
+      return existing;
+    }
+
+    this.favorites.set(key, input);
     return input;
   }
 

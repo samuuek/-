@@ -67,6 +67,36 @@ describe("FavoritesService", () => {
     expect(repository.list()).toHaveLength(1);
   });
 
+  it("returns the original record for concurrent duplicate adds by the same owner", async () => {
+    const clock = new FakeClock(Date.parse("2026-08-20T00:00:00.000Z"));
+    const idFactory = new FakeFavoriteIdFactory();
+    const repository = new InMemoryFavoritesRepository();
+    const service = new FavoritesService({
+      favorites: repository,
+      clock,
+      createId: () => idFactory.next()
+    });
+    const userId = hashedUserId("openid-user-a");
+    const video = createVideo(0);
+
+    const [first, second] = await Promise.all([
+      service.add(userId, { video }),
+      service.add(userId, { video })
+    ]);
+
+    expect(first).toEqual(second);
+    expect(first.id).toBe("favorite-01");
+    expect(first.savedAt).toBe("2026-08-20T00:00:00.000Z");
+    expect(repository.list()).toHaveLength(1);
+    expect(repository.list()[0]).toMatchObject({
+      userId,
+      id: "favorite-01",
+      savedAt: "2026-08-20T00:00:00.000Z",
+      platform: video.platform,
+      contentId: video.contentId
+    });
+  });
+
   it("keeps favorites isolated per owner and removes only the caller's matching record", async () => {
     const clock = new FakeClock(Date.parse("2026-08-20T00:00:00.000Z"));
     const idFactory = new FakeFavoriteIdFactory();

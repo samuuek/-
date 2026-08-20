@@ -40,24 +40,13 @@ export class FavoritesService {
 
   async add(userId: HashedUserId, request: FavoritesAddRequest) {
     const parsedRequest = parseFavoritesAddRequest(request);
-    const existing = await this.dependencies.favorites.findByUserIdAndVideo({
-      userId,
-      platform: parsedRequest.video.platform,
-      contentId: parsedRequest.video.contentId
-    });
-
-    if (existing) {
-      return toFavorite(existing);
-    }
-
-    const favorite: FavoriteRecord = {
+    const favorite = await this.dependencies.favorites.insertOrGet({
       userId,
       id: this.dependencies.createId(),
       savedAt: this.dependencies.clock.now().toISOString(),
       ...parsedRequest.video
-    };
+    });
 
-    await this.dependencies.favorites.save(favorite);
     return toFavorite(favorite);
   }
 
