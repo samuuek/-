@@ -56,7 +56,7 @@ describe("cloud function entry", () => {
   });
 
   it("builds and invokes the CommonJS root cloud-function main handler", async () => {
-    const miniappRoot = resolve(process.cwd());
+    const miniappRoot = resolve(__dirname, "../..");
     const artifact = resolve(miniappRoot, "cloudfunctions/api/index.js");
     execFileSync(process.execPath, [
       resolve(miniappRoot, "node_modules/esbuild/bin/esbuild"),
@@ -69,7 +69,7 @@ describe("cloud function entry", () => {
   });
 
   it("has the subpackage build emit the same clean-checkout root handler artifact", async () => {
-    const miniappRoot = resolve(process.cwd());
+    const miniappRoot = resolve(__dirname, "../..");
     const packageRoot = resolve(miniappRoot, "cloudfunctions/api");
     const artifact = resolve(packageRoot, "index.js");
     rmSync(artifact, { force: true });
