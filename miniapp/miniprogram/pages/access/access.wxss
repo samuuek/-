@@ -1,0 +1,60 @@
+.access-page {
+  min-height: 100vh;
+  padding: 56rpx 32rpx;
+  box-sizing: border-box;
+}
+
+.access-card {
+  display: flex;
+  flex-direction: column;
+  gap: 24rpx;
+  padding: 40rpx 36rpx;
+  border-radius: 36rpx;
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 20rpx 60rpx rgba(91, 58, 32, 0.12);
+}
+
+.eyebrow {
+  font-size: 24rpx;
+  letter-spacing: 6rpx;
+  text-transform: uppercase;
+  color: #9e6c42;
+}
+
+.title {
+  font-size: 42rpx;
+  font-weight: 700;
+  color: #221810;
+}
+
+.message {
+  font-size: 28rpx;
+  line-height: 1.6;
+  color: #5a4638;
+}
+
+.request-code-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12rpx;
+  padding: 24rpx;
+  border-radius: 24rpx;
+  background: #f7efe7;
+}
+
+.request-code-label {
+  font-size: 24rpx;
+  color: #8a6649;
+}
+
+.request-code-value {
+  font-size: 36rpx;
+  font-weight: 700;
+  letter-spacing: 4rpx;
+  color: #221810;
+}
+
+.retry-button {
+  margin-top: 8rpx;
+  background: #b7602f;
+}

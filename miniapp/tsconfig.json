@@ -10,5 +10,11 @@
     "skipLibCheck": true,
     "types": ["node", "vitest/globals"]
   },
-  "include": ["shared/**/*.ts", "cloudfunctions/**/*.ts", "tests/**/*.ts", "vitest.config.ts"]
+  "include": [
+    "shared/**/*.ts",
+    "cloudfunctions/**/*.ts",
+    "miniprogram/**/*.ts",
+    "tests/**/*.ts",
+    "vitest.config.ts"
+  ]
 }

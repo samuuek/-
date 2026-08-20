@@ -1,0 +1,11 @@
+{
+  "pages": ["pages/access/access"],
+  "window": {
+    "navigationBarTitleText": "视频灵感雷达",
+    "navigationBarBackgroundColor": "#f6efe6",
+    "navigationBarTextStyle": "black",
+    "backgroundColor": "#f6efe6",
+    "backgroundTextStyle": "light"
+  },
+  "style": "v2"
+}

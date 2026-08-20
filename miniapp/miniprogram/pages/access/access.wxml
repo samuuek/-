@@ -1,0 +1,21 @@
+<view class="access-page">
+  <view class="access-card">
+    <text class="eyebrow">视频灵感雷达</text>
+    <text class="title">{{title}}</text>
+    <text class="message">{{message}}</text>
+
+    <view wx:if="{{requestCode}}" class="request-code-panel">
+      <text class="request-code-label">申请码</text>
+      <text class="request-code-value">{{requestCode}}</text>
+    </view>
+
+    <button
+      wx:if="{{showRetry}}"
+      class="retry-button"
+      type="primary"
+      bindtap="onRetryTap"
+    >
+      重试
+    </button>
+  </view>
+</view>
