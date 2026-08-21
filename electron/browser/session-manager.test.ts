@@ -436,7 +436,7 @@ describe("SessionManager platform isolation", () => {
     }
   });
 
-  it("marks persisted authentication expired when restart verification finds no auth cookie", async () => {
+  it("marks persisted authentication expired when a restarted session is actually requested", async () => {
     const store = metadataStoreStub();
     await store.save({ platform: "douyin", status: "authenticated" });
     const restoredContext = {
@@ -451,6 +451,7 @@ describe("SessionManager platform isolation", () => {
       now: () => new Date("2026-08-16T10:00:00.000Z"),
     });
 
+    await expect(manager.getContext("douyin")).resolves.toBeNull();
     await expect(manager.getStatus("douyin")).resolves.toBe("expired");
     expect(launchPersistentContext).toHaveBeenCalledOnce();
     expect(restoredContext.detectStatus).toHaveBeenCalledWith("douyin");
@@ -462,6 +463,23 @@ describe("SessionManager platform isolation", () => {
     });
     expect(restoredContext.close).toHaveBeenCalledOnce();
     await expect(manager.getContext("douyin")).resolves.toBeNull();
+  });
+
+  it("does not open a visible browser for a passive persisted-status check", async () => {
+    const store = metadataStoreStub();
+    await store.save({ platform: "douyin", status: "authenticated" });
+    const launchPersistentContext = vi.fn(async () => ({
+      ...contextStub(),
+      detectStatus: vi.fn(async () => "authenticated" as const),
+    }));
+    const manager = new SessionManager({
+      userDataDirectory: path.join("C:", "radar-data"),
+      credentialStore: store,
+      launchPersistentContext,
+    });
+
+    await expect(manager.getStatus("douyin")).resolves.toBe("authenticated");
+    expect(launchPersistentContext).not.toHaveBeenCalled();
   });
 
   it("bounds restored-session status detection and evicts the stuck context", async () => {
@@ -481,7 +499,7 @@ describe("SessionManager platform isolation", () => {
         pageOperationTimeoutMs: 35,
       });
       let outcome: unknown = "pending";
-      const status = manager.getStatus("douyin").then(
+      const status = manager.getContext("douyin").then(
         (value) => { outcome = value; },
         (error: unknown) => { outcome = error; },
       );
@@ -522,9 +540,9 @@ describe("SessionManager platform isolation", () => {
       launchPersistentContext,
     });
 
-    await expect(manager.getStatus("douyin")).rejects.toThrow("browser closed");
+    await expect(manager.getContext("douyin")).rejects.toThrow("browser closed");
     expect(failedContext.close).toHaveBeenCalledOnce();
-    await expect(manager.getStatus("douyin")).resolves.toBe("authenticated");
+    await expect(manager.getContext("douyin")).resolves.toBe(recoveredContext);
     expect(launchPersistentContext).toHaveBeenCalledTimes(2);
   });
 

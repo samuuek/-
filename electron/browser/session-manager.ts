@@ -237,13 +237,8 @@ export class SessionManager {
       return "logged-out";
     }
     const currentStatus = metadata?.status ?? "logged-out";
-    let context = this.contexts.get(platform);
-    let restoredContext = false;
-    if (currentStatus === "authenticated" && context === undefined) {
-      context = await this.launchContext(this.profileDirectory(platform));
-      this.contexts.set(platform, context);
-      restoredContext = true;
-    }
+    const context = this.contexts.get(platform);
+    if (context === undefined) return currentStatus;
     let detected: "authenticated" | "verification-required" | undefined;
     try {
       detected = context?.detectStatus === undefined
@@ -260,11 +255,7 @@ export class SessionManager {
       throw error;
     }
     if (currentStatus === "authenticated" && detected === undefined) {
-      try {
-        await this.saveStatus(platform, "expired");
-      } finally {
-        if (restoredContext && context !== undefined) await this.discardContext(platform, context);
-      }
+      await this.saveStatus(platform, "expired");
       return "expired";
     }
     if (detected === undefined) return currentStatus;
@@ -274,20 +265,30 @@ export class SessionManager {
         ? "expired"
         : currentStatus;
     if (status !== currentStatus) {
-      try {
-        await this.saveStatus(platform, status);
-      } finally {
-        if (restoredContext && status !== "authenticated" && context !== undefined) {
-          await this.discardContext(platform, context);
-        }
-      }
+      await this.saveStatus(platform, status);
     }
     return status;
   }
 
   private async getContextUnlocked(platform: Platform): Promise<PersistentBrowserContext | null> {
     if (await this.getStatusUnlocked(platform) !== "authenticated") return null;
-    return this.contexts.get(platform) ?? null;
+    const current = this.contexts.get(platform);
+    if (current !== undefined) return current;
+
+    const context = await this.launchContext(this.profileDirectory(platform));
+    this.contexts.set(platform, context);
+    try {
+      const detected = context.detectStatus === undefined
+        ? undefined
+        : await this.runPageOperation(() => context.detectStatus!(platform), true);
+      if (detected === "authenticated") return context;
+      await this.saveStatus(platform, "expired");
+      await this.discardContext(platform, context).catch(() => undefined);
+      return null;
+    } catch (error) {
+      await this.discardContext(platform, context).catch(() => undefined);
+      throw error;
+    }
   }
 
   private async clearSessionUnlocked(platform: Platform): Promise<void> {
