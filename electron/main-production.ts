@@ -32,6 +32,11 @@ import {
   startSingleInstanceApplication,
 } from "./main-runtime";
 import { configureWindowSecurity, isTrustedApplicationFrame } from "./security/window-security";
+import {
+  createRendererWindowLifecycle,
+  RENDERER_READY_CHANNEL,
+  type RendererWindowLifecycle,
+} from "./renderer-window";
 import { CredentialStore } from "./security/credential-store";
 import { CloudAccountService } from "./cloud/cloud-account-service";
 import { createCloudAccountRuntime, type CloudAccountRuntime } from "./cloud/cloud-account-runtime";
@@ -75,7 +80,9 @@ function createWindow() {
   const window = new BrowserWindow({
     width: 1200,
     height: 800,
+    show: false,
     webPreferences: {
+      backgroundThrottling: false,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -83,12 +90,23 @@ function createWindow() {
     },
   });
   applicationWindow = window;
+  let rendererLifecycle: RendererWindowLifecycle | null = null;
+  const onRendererReady = (event: Electron.IpcMainEvent) => {
+    if (isTrustedApplicationFrame(event, window, rendererUrl)) rendererLifecycle?.markReady();
+  };
+  ipcMain.on(RENDERER_READY_CHANNEL, onRendererReady);
   window.on("closed", () => {
+    ipcMain.removeListener(RENDERER_READY_CHANNEL, onRendererReady);
+    rendererLifecycle?.dispose();
     if (applicationWindow === window) applicationWindow = null;
   });
   configureWindowSecurity(window, rendererUrl);
-  if (app.isPackaged) void window.loadFile(rendererFilePath);
-  else void window.loadURL(rendererUrl);
+  rendererLifecycle = createRendererWindowLifecycle({
+    window,
+    load: () => app.isPackaged
+      ? window.loadFile(rendererFilePath)
+      : window.loadURL(rendererUrl),
+  });
 }
 
 void initializeCloudAccountApplication({

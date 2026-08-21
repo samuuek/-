@@ -111,6 +111,27 @@ describe("ModelRuntime", () => {
     })).rejects.toBeInstanceOf(ModelResponseError);
   });
 
+  it("forwards a caller supplied JSON schema to the local generation endpoint", async () => {
+    const fetch = vi.fn().mockResolvedValue(jsonResponse({ model: "qwen2.5:3b", response: "{}" }));
+    const runtime = new ModelRuntime({ endpoint, fetch });
+    const format = {
+      type: "object",
+      additionalProperties: false,
+      required: ["summary"],
+      properties: { summary: { type: "string", minLength: 1 } },
+    };
+
+    await runtime.generate({
+      taskId: "00000000-0000-4000-8000-000000000008",
+      model: "qwen2.5:3b",
+      prompt: "private prompt",
+      format,
+    });
+
+    const init = fetch.mock.calls[0]?.[1] as RequestInit;
+    expect(JSON.parse(String(init.body))).toMatchObject({ format });
+  });
+
   it("forbids redirects so loopback requests cannot escape to another origin", async () => {
     const fetch = vi.fn().mockResolvedValue(jsonResponse({ models: [] }));
     const runtime = new ModelRuntime({ endpoint, fetch });

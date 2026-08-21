@@ -51,6 +51,11 @@ import { ExportService } from "./export/export-service";
 import { createExportInputLoader } from "./export/export-data-source";
 import { registerExportIpc, type ExportIpcLifecycle } from "./ipc/export-ipc";
 import { applicationLogger } from "./logging/redacting-logger";
+import {
+  createRendererWindowLifecycle,
+  RENDERER_READY_CHANNEL,
+  type RendererWindowLifecycle,
+} from "./renderer-window";
 
 const useMockConnectors = shouldUseDeterministicMockRuntime({
   isPackaged: app.isPackaged,
@@ -96,7 +101,9 @@ function createWindow() {
   const window = new BrowserWindow({
     width: 1200,
     height: 800,
+    show: false,
     webPreferences: {
+      backgroundThrottling: false,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -104,16 +111,24 @@ function createWindow() {
     }
   });
   applicationWindow = window;
+  let rendererLifecycle: RendererWindowLifecycle | null = null;
+  const onRendererReady = (event: Electron.IpcMainEvent) => {
+    if (isTrustedApplicationFrame(event, window, rendererUrl)) rendererLifecycle?.markReady();
+  };
+  ipcMain.on(RENDERER_READY_CHANNEL, onRendererReady);
   window.on("closed", () => {
+    ipcMain.removeListener(RENDERER_READY_CHANNEL, onRendererReady);
+    rendererLifecycle?.dispose();
     if (applicationWindow === window) applicationWindow = null;
   });
   configureWindowSecurity(window, rendererUrl, useMockConnectors ? async () => undefined : undefined);
 
-  if (app.isPackaged || useMockConnectors) {
-    void window.loadFile(rendererFilePath);
-  } else {
-    void window.loadURL("http://localhost:5173");
-  }
+  rendererLifecycle = createRendererWindowLifecycle({
+    window,
+    load: () => app.isPackaged || useMockConnectors
+      ? window.loadFile(rendererFilePath)
+      : window.loadURL("http://localhost:5173"),
+  });
 }
 
 void initializeCloudAccountApplication({

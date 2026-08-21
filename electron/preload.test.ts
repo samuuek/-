@@ -5,10 +5,11 @@ const exposeInMainWorld = vi.fn();
 const invoke = vi.fn();
 const on = vi.fn();
 const removeListener = vi.fn();
+const send = vi.fn();
 
 vi.mock("electron", () => ({
   contextBridge: { exposeInMainWorld },
-  ipcRenderer: { invoke, on, removeListener },
+  ipcRenderer: { invoke, on, removeListener, send },
 }));
 
 describe("preload trending bridge", () => {
@@ -18,7 +19,17 @@ describe("preload trending bridge", () => {
     invoke.mockClear();
     on.mockClear();
     removeListener.mockClear();
+    send.mockClear();
     await import("./preload.js");
+  });
+
+  it("exposes only the fixed renderer-ready signal", () => {
+    const api = exposeInMainWorld.mock.calls[0][1] as RadarApi;
+
+    api.application?.ready();
+
+    expect(send).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledWith("radar:renderer:ready");
   });
 
   it("exposes only the typed trending invoke channels and a removable progress listener", async () => {

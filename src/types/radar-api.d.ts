@@ -91,6 +91,9 @@ export interface SearchRecoveryNoticeState {
 }
 
 export interface RadarApi {
+  application?: {
+    ready(): void;
+  };
   cloudAccount?: {
     snapshot(): Promise<CloudAccountSnapshot>;
     startLogin(): Promise<CloudAccountStartResult>;

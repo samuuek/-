@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { ModelGenerationRequest } from "../../electron/ai/model-runtime";
 import { TranscriptService, type TranscriptResult, type TranscriptSource } from "../../electron/ai/transcript-service";
 
 import { videoAnalysisSchema } from "../domain/analysis";
@@ -92,7 +93,7 @@ function harness(options?: {
     }),
   };
   const modelRuntime = {
-    generate: vi.fn(async (_request: { taskId: string; model: string; prompt: string }, _signal?: AbortSignal) => {
+    generate: vi.fn(async (_request: ModelGenerationRequest, _signal?: AbortSignal) => {
       options?.afterGenerate?.();
       return { model: "qwen2.5:3b-q4", response: responses.shift() ?? "" };
     }),
@@ -148,6 +149,28 @@ describe("AnalysisService task identity", () => {
     await service.analyze("douyin:video-001", new AbortController().signal, undefined, taskId);
     expect(fakeTranscriptService.acquire).toHaveBeenCalledWith(expect.objectContaining({ taskId }), expect.any(AbortSignal));
     expect(modelRuntime.generate).toHaveBeenCalledWith(expect.objectContaining({ taskId }), expect.any(AbortSignal));
+  });
+
+  it("requests strict structured output with non-null arrays and required strings", async () => {
+    const { service, modelRuntime } = harness();
+    await service.analyze("douyin:video-001", new AbortController().signal);
+
+    const request = modelRuntime.generate.mock.calls[0]?.[0] as unknown as {
+      format?: {
+        additionalProperties?: boolean;
+        required?: string[];
+        properties?: Record<string, { type?: unknown; minLength?: number }>;
+      };
+    };
+    expect(request.format).toMatchObject({
+      additionalProperties: false,
+      required: expect.arrayContaining(["emotions", "painPoints", "reusableFormula"]),
+      properties: {
+        emotions: { type: "array" },
+        painPoints: { type: "array" },
+        reusableFormula: { type: "string", minLength: 1 },
+      },
+    });
   });
 });
 

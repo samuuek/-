@@ -18,6 +18,7 @@ export interface ModelGenerationRequest {
   taskId: string;
   model: string;
   prompt: string;
+  format?: Readonly<Record<string, unknown>>;
 }
 
 export interface ModelGenerationResult {
@@ -164,7 +165,12 @@ export class ModelRuntime {
         method: "POST",
         redirect: "error",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ model: request.model, prompt: request.prompt, stream: false }),
+        body: JSON.stringify({
+          model: request.model,
+          prompt: request.prompt,
+          stream: false,
+          ...(request.format === undefined ? {} : { format: request.format }),
+        }),
         signal: controller.signal,
       });
       if (!response.ok) throw new ModelResponseError(`Local model returned HTTP ${response.status}`);

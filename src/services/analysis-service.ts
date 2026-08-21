@@ -4,6 +4,7 @@ import type { ModelGenerationRequest, ModelGenerationResult } from "../../electr
 import type { TranscriptResult, TranscriptSource } from "../../electron/ai/transcript-service";
 import {
   aiAnalysisSchema,
+  aiAnalysisJsonSchema,
   ANALYSIS_SCHEMA_VERSION,
   videoAnalysisSchema,
   type VideoAnalysis,
@@ -205,6 +206,7 @@ export class AnalysisService {
       taskId,
       model: this.#options.modelIdentifier,
       prompt: initialPrompt(video, transcript),
+      format: aiAnalysisJsonSchema,
     }, signal);
     throwIfAborted(signal);
     let parsed = parseModelAnalysis(generated.response);
@@ -215,6 +217,7 @@ export class AnalysisService {
         taskId,
         model: this.#options.modelIdentifier,
         prompt: repairPrompt(generated.response, video, transcript),
+        format: aiAnalysisJsonSchema,
       }, signal);
       throwIfAborted(signal);
       parsed = parseModelAnalysis(generated.response);

@@ -50,6 +50,8 @@ const EXPORT_CHANNELS = {
   history: "radar:export:history",
 } as const;
 
+const RENDERER_READY_CHANNEL = "radar:renderer:ready";
+
 function sanitizedCloudAccountSnapshot(snapshot: CloudAccountSnapshot): CloudAccountSnapshot {
   const profile = snapshot.profile === null ? null : Object.freeze({
     id: snapshot.profile.id,
@@ -91,6 +93,9 @@ function onCloudAccountProgress(listener: (snapshot: CloudAccountSnapshot) => vo
 }
 
 const radarApi: RadarApi = {
+  application: {
+    ready: () => { ipcRenderer.send(RENDERER_READY_CHANNEL); },
+  },
   cloudAccount: {
     snapshot: () => ipcRenderer.invoke(CLOUD_ACCOUNT_CHANNELS.snapshot).then(sanitizedCloudAccountSnapshot),
     startLogin: () => ipcRenderer.invoke(CLOUD_ACCOUNT_CHANNELS.startLogin).then((result) => Object.freeze({ status: result.status })),

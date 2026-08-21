@@ -30,6 +30,47 @@ const aiAnalysisShape = {
 
 export const aiAnalysisSchema = z.object(aiAnalysisShape).strict();
 
+const requiredAiAnalysisFields = [
+  "summary", "audience", "contentType", "hook", "structure", "emotions",
+  "painPoints", "benefits", "callToAction", "script", "viralFactors", "reusableFormula",
+] as const;
+
+const nonEmptyStringJsonSchema = { type: "string", minLength: 1 } as const;
+const nullableStringJsonSchema = { type: ["string", "null"] } as const;
+const stringArrayJsonSchema = { type: "array", items: { type: "string" } } as const;
+
+export const aiAnalysisJsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: requiredAiAnalysisFields,
+  properties: {
+    summary: nonEmptyStringJsonSchema,
+    audience: stringArrayJsonSchema,
+    contentType: nonEmptyStringJsonSchema,
+    hook: nullableStringJsonSchema,
+    structure: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["section", "purpose", "evidence"],
+        properties: {
+          section: { type: "string" },
+          purpose: { type: "string" },
+          evidence: nullableStringJsonSchema,
+        },
+      },
+    },
+    emotions: stringArrayJsonSchema,
+    painPoints: stringArrayJsonSchema,
+    benefits: stringArrayJsonSchema,
+    callToAction: nullableStringJsonSchema,
+    script: nullableStringJsonSchema,
+    viralFactors: stringArrayJsonSchema,
+    reusableFormula: nonEmptyStringJsonSchema,
+  },
+} as const;
+
 export const videoAnalysisSchema = z.object({
   completeness: z.enum(["full", "basic"]),
   sourceText: sourceTextSchema,
