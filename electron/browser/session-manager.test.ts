@@ -87,6 +87,40 @@ describe("Playwright persistent login browser", () => {
     expect(page.goto).toHaveBeenCalledWith("https://www.douyin.com/", { waitUntil: "domcontentloaded" });
     expect(page.bringToFront).toHaveBeenCalledOnce();
   });
+
+  it("reuses one startup blank page and closes redundant blank tabs before connector navigation", async () => {
+    const blankPage = {
+      url: vi.fn(() => "about:blank"),
+      close: vi.fn(async () => undefined),
+      isClosed: vi.fn(() => false),
+    };
+    const redundantBlankPage = {
+      url: vi.fn(() => "about:blank"),
+      close: vi.fn(async () => undefined),
+      isClosed: vi.fn(() => false),
+    };
+    const newlyCreatedPage = {
+      url: vi.fn(() => "about:blank"),
+      close: vi.fn(async () => undefined),
+      isClosed: vi.fn(() => false),
+    };
+    const rawContext = {
+      pages: vi.fn(() => [blankPage, redundantBlankPage]),
+      newPage: vi.fn(async () => newlyCreatedPage),
+      cookies: vi.fn(async () => []),
+      close: vi.fn(async () => undefined),
+    };
+    const launcher = createPlaywrightPersistentContextLauncher({
+      launchPersistentContext: vi.fn(async () => rawContext),
+    } as never);
+
+    const context = await launcher(path.join("C:", "radar-data", "sessions", "douyin"), { headless: false });
+    await expect(context.newPage!()).resolves.toBe(blankPage);
+
+    expect(rawContext.newPage).not.toHaveBeenCalled();
+    expect(redundantBlankPage.close).toHaveBeenCalledOnce();
+    expect(blankPage.close).not.toHaveBeenCalled();
+  });
 });
 
 describe("SessionManager platform isolation", () => {

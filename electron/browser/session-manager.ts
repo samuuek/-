@@ -79,7 +79,15 @@ export function createPlaywrightPersistentContextLauncher(
           ? "authenticated"
           : "verification-required";
       },
-      newPage: () => context.newPage(),
+      newPage: async () => {
+        const blankPages = context.pages().filter((page) => !page.isClosed() && page.url() === "about:blank");
+        const reusablePage = blankPages[0];
+        if (reusablePage === undefined) return context.newPage();
+        await Promise.all(blankPages.slice(1).map(async (page) => {
+          await closeConnectorPage(page).catch(() => undefined);
+        }));
+        return reusablePage;
+      },
     };
   };
 }
