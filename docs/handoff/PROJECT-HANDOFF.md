@@ -10,19 +10,30 @@
 
 - 项目目录：`D:\AI热点搜索项目\源码\.worktrees\implementation`
 - Git 分支：`feature/implementation`
-- 已验收源码基线：`3af73537560878e7de641be99dbe1da143a7e68f fix: bound cloud callback cleanup`
-- Task 8 验收文档提交：见当前分支最新的 `docs: verify cloud account release`
+- 已验收应用源码基线：`2921a7eb78942860ca5a8085f6727f05712d75f9 fix: keep passive account checks browserless`
+- 最新本地可靠性验收：`docs/verification/2026-08-21-local-reliability-archive.md`
 - 应用版本：`0.1.0`
 - 正式安装包：`release\视频灵感雷达-0.1.0-x64-setup.exe`
 - 正式免安装程序：`release\win-unpacked\视频灵感雷达.exe`
+- 当前本机正式程序：`D:\AI热点搜索项目\应用程序\正式版-2026-08-20-EPIPE修复-v5\视频灵感雷达.exe`
+- 本地归档：`D:\AI热点搜索项目\归档\2026-08-21-可靠版本`
 - 桌面快捷方式：`C:\Users\76518\Desktop\视频灵感雷达.lnk`
 
 SHA-256：
 
-- 安装包：`1568912FC785F6467EA28AE74F20FD64A8BC4D6F1F1B990D268CF29B6CB5C892`
-- 正式 EXE：`AF5C8C69619B09F260653F53DFF8EF8BC90E156D5E9915B185FCFA037BF449F7`
+- 安装包：`14E2D75007D221A41BB4EC38874656532732D64D978CB979A69ACB409790A56D`
+- 正式 EXE：`4731CD1C5FBF24E23356CF550D938CB1CC760280C3132596C87019B3AAF31C25`
 
 `release/` 是本机生成的忽略目录，二进制没有提交到 Git。换电脑或清理工作区后，需要重新执行 Windows 打包命令生成。
+
+## 2026-08-21 可靠版本归档补充
+
+- 桌面正式程序、`release/win-unpacked` 正式程序的 SHA-256 完全一致；桌面快捷方式只指向 `应用程序` 中的正式版，不会启动源码 worktree。
+- 新鲜验证：根项目 92 个测试文件 / 1060 项测试、小程序 15 个测试文件 / 94 项测试及发布验证器 10/10、桌面源码 E2E 5/5、打包形态 E2E 2/2、类型检查、生产构建、小程序上传包和 Windows 正式包验证全部通过。
+- 视频分析 E2E 覆盖取消、重试、字幕、ASR、仅元数据和历史恢复。真实本地模型仍需先安装 Qwen，真实 ASR 仍需放置受信程序与模型。
+- GitHub 远端 `main` 是此前单独导入的快照历史，与当前完整开发分支没有共同祖先。为避免强制覆盖，本次完整源码归档使用远端 `stable/2026-08-21` 分支和本地 Git bundle；远端 `main` 暂不破坏性改写。
+- 归档不包含 OAuth 令牌、平台 Cookie/会话、SQLite、二维码、验证码、本地模型、ASR、临时媒体或用户导出的 Excel。
+- 详细命令、结果、哈希和限制见 `docs/verification/2026-08-21-local-reliability-archive.md`。
 
 ## 2026-08-19 平台登录与本地执行补充
 
@@ -64,7 +75,7 @@ SHA-256：
 
 ## 4. 自动验收状态
 
-最新发布门禁记录：
+初始发布门禁记录（最新本机复验见 2026-08-21 归档文档）：
 
 - Vitest：76 个文件、947 项测试通过。
 - 根项目与 Cloud 类型检查：通过。

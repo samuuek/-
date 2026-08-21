@@ -10,17 +10,20 @@
 项目目录：D:\AI热点搜索项目\源码\.worktrees\implementation
 分支：feature/implementation
 当前版本：0.1.0
+已验收应用源码：2921a7eb78942860ca5a8085f6727f05712d75f9
+GitHub 完整归档分支：stable/2026-08-21
 
 开始前必须完整读取：
 1. START-HERE-NEW-ACCOUNT.md
 2. docs/handoff/PROJECT-HANDOFF.md
 3. docs/handoff/COMMUNICATION-TRANSCRIPT.md
-4. docs/verification/2026-08-18-release-acceptance.md
-5. docs/user-guide.md、docs/privacy.md、docs/troubleshooting.md
+4. docs/verification/2026-08-21-local-reliability-archive.md
+5. docs/verification/2026-08-18-release-acceptance.md
+6. docs/user-guide.md、docs/privacy.md、docs/troubleshooting.md
 
 不要重新实现已完成的搜索、热门发现、本地拆解、Excel 导出和 Windows 打包。先检查 git status 与最新提交，保护用户已有改动。
 
-当前自动化功能已经完成并经过发布复审。下一步优先任务是需要真实用户环境的人工验收：
+当前桌面端、小程序测试版源码和归档已经完成自动验证。不要从远端旧 `main` 猜测当前状态；优先读取 `stable/2026-08-21` 或本地 `视频灵感雷达源码.bundle`。下一步优先任务是需要真实用户环境的人工验收：
 - 我扫码登录抖音和小红书；
 - 两个平台各做 limit=3 搜索、组合搜索、强制退出、验证码暂停/继续、取消和日志脱敏检查；
 - 校准真实页面 selector 与公开指标；
